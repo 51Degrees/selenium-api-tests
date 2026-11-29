@@ -1,12 +1,12 @@
 using System;
 using System.Linq;
 using System.Net;
-using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers;
+using FiftyOne.Pipeline.Cloud.Tests.Common.Helpers;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using OpenQA.Selenium;
 using OpenQA.Selenium.Chrome;
@@ -20,10 +20,11 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Selenium;
 /// <summary>
 /// The settings <see cref="BrowserDrivers"/> gives every session: headless
 /// and insecure certificates accepted, the Chromium arguments Chrome and Edge
-/// need on the runners, quiet driver services, and the session time limit
-/// for remote sessions and local Edge ones as well as local Chrome and
-/// Firefox ones. The members are reached by name, so a build without them
-/// still runs these and they fail, rather than the build stopping.
+/// need on the runners, quiet driver services on ports the suite gives out,
+/// and the session time limit for remote sessions and local Edge ones as well
+/// as local Chrome and Firefox ones. The members are reached by name, so a
+/// build without them still runs these and they fail, rather than the build
+/// stopping.
 /// </summary>
 [TestClass]
 public class DriverSettingsTests
@@ -297,6 +298,30 @@ public class DriverSettingsTests
     }
 
     /// <summary>
+    /// Every driver service listens on a port from
+    /// <see cref="TestHelpers.GetRandomUnusedPort()"/>, not the one Selenium
+    /// chose, so no test page or proxy the suite serves can be on the same
+    /// port. A port the suite gave out is never offered again, which is what
+    /// shows the service's port came from there.
+    /// </summary>
+    [TestMethod]
+    public void DriverServices_TakeTheirPortsFromTheSuite()
+    {
+        foreach (var name in new[]
+            { "ChromeService", "EdgeService", "FirefoxService" })
+        {
+            using var service = (DriverService)Invoke(name, (object)null);
+            var offers = 0;
+            var next = TestHelpers.GetRandomUnusedPort(() =>
+                offers++ == 0 ? service.Port : TestHelpers.OfferedPort());
+            Assert.AreNotEqual(
+                service.Port,
+                next,
+                $"{name} must listen on a port the suite gave out.");
+        }
+    }
+
+    /// <summary>
     /// When _51DEGREES_SELENIUM_URL names a Selenium that cannot be reached, the
     /// Chrome, Firefox and Edge browser test classes fail rather than report
     /// inconclusive, because a missing browser on a developer's machine is
@@ -305,10 +330,7 @@ public class DriverSettingsTests
     [TestMethod]
     public void BrowserTestClasses_RemoteThatCannotBeReached_Fail()
     {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
+        var port = TestHelpers.GetRandomUnusedPort();
         var before = Environment.GetEnvironmentVariable(SeleniumUrlVariable);
         Environment.SetEnvironmentVariable(
             SeleniumUrlVariable, $"http://localhost:{port}/");
@@ -446,11 +468,8 @@ public class DriverSettingsTests
 
         public StandInRemote()
         {
-            var probe = new TcpListener(IPAddress.Loopback, 0);
-            probe.Start();
-            var port = ((IPEndPoint)probe.LocalEndpoint).Port;
-            probe.Stop();
-            Url = new Uri($"http://localhost:{port}/");
+            Url = new Uri(
+                $"http://localhost:{TestHelpers.GetRandomUnusedPort()}/");
             _listener.Prefixes.Add(Url.ToString());
             _listener.Start();
             _serving = Task.Run(Serve);
