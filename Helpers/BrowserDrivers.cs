@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
+using FiftyOne.Pipeline.Cloud.Tests.Common.Helpers;
 using OpenQA.Selenium;
 using OpenQA.Selenium.Chrome;
 using OpenQA.Selenium.Chromium;
@@ -284,7 +285,8 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
 
         /// <summary>
         /// A Chrome driver service that writes no verbose or appended log,
-        /// prints no start up banner and opens no console window.
+        /// prints no start up banner, opens no console window and listens on
+        /// a port from <see cref="TestHelpers.GetRandomUnusedPort()"/>.
         /// </summary>
         /// <param name="driverPath">
         /// The driver this machine provides, or null to leave Selenium Manager
@@ -299,11 +301,13 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             service.EnableVerboseLogging = false;
             service.EnableAppendLog = false;
             Quieten(service);
+            GivePort(service);
             return service;
         }
 
         /// <summary>
-        /// An Edge driver service as quiet as <see cref="ChromeService"/>.
+        /// An Edge driver service as quiet as <see cref="ChromeService"/>, on
+        /// a port chosen the same way.
         /// </summary>
         /// <param name="driverPath">
         /// The driver this machine provides, or null to leave Selenium Manager
@@ -318,12 +322,14 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             service.EnableVerboseLogging = false;
             service.EnableAppendLog = false;
             Quieten(service);
+            GivePort(service);
             return service;
         }
 
         /// <summary>
-        /// A Firefox driver service that prints no start up banner and opens
-        /// no console window.
+        /// A Firefox driver service that prints no start up banner, opens no
+        /// console window and listens on a port from
+        /// <see cref="TestHelpers.GetRandomUnusedPort()"/>.
         /// </summary>
         /// <param name="driverPath">
         /// The driver this machine provides, or null to leave Selenium Manager
@@ -336,6 +342,7 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
                 ? FirefoxDriverService.CreateDefaultService(driverPath)
                 : FirefoxDriverService.CreateDefaultService();
             Quieten(service);
+            GivePort(service);
             return service;
         }
 
@@ -344,6 +351,17 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             service.SuppressInitialDiagnosticInformation = true;
             service.HideCommandPromptWindow = true;
         }
+
+        /// <summary>
+        /// Replaces the port Selenium chose for the driver, which Selenium
+        /// checked on the IPv4 loopback address alone, with one that is free
+        /// on IPv6 as well and is given to no other server in the run. Selenium
+        /// reaches the driver as localhost, so a port already held on ::1 by a
+        /// test page or proxy would send the driver's commands there.
+        /// </summary>
+        /// <param name="service">A service not yet started.</param>
+        private static void GivePort(DriverService service) =>
+            service.Port = TestHelpers.GetRandomUnusedPort();
 
         /// <summary>
         /// Creates a Firefox driver, with the options given what
