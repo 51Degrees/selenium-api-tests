@@ -322,6 +322,24 @@ public class DriverSettingsTests
     }
 
     /// <summary>
+    /// Every driver service gives its driver the session's limit to answer
+    /// after it starts, not Selenium's 20 seconds.
+    /// </summary>
+    [TestMethod]
+    public void DriverServices_WaitForTheirDriverAsLongAsASession()
+    {
+        foreach (var name in new[]
+            { "ChromeService", "EdgeService", "FirefoxService" })
+        {
+            using var service = (DriverService)Invoke(name, (object)null);
+            Assert.AreEqual(
+                TimeSpan.FromSeconds(BrowserDrivers.SessionTimeoutSeconds),
+                service.InitializationTimeout,
+                $"{name} must wait as long as a session for its driver.");
+        }
+    }
+
+    /// <summary>
     /// When _51DEGREES_SELENIUM_URL names a Selenium that cannot be reached, the
     /// Chrome, Firefox and Edge browser test classes fail rather than report
     /// inconclusive, because a missing browser on a developer's machine is

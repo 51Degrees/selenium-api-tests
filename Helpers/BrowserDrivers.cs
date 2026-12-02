@@ -83,7 +83,9 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
         /// session, and of every remote session, may take, its start
         /// included. A later start can take as long as a first, so every
         /// session has the first start's limit in place of the driver's 60
-        /// seconds.
+        /// seconds. A local driver has the same limit to answer after its
+        /// process starts, in place of Selenium's 20 seconds, which a
+        /// loaded runner has gone past.
         /// </summary>
         public const int SessionTimeoutSeconds = FirstStartTimeoutSeconds;
 
@@ -302,6 +304,7 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             service.EnableAppendLog = false;
             Quieten(service);
             GivePort(service);
+            GiveStartLimit(service);
             return service;
         }
 
@@ -323,6 +326,7 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             service.EnableAppendLog = false;
             Quieten(service);
             GivePort(service);
+            GiveStartLimit(service);
             return service;
         }
 
@@ -343,6 +347,7 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
                 : FirefoxDriverService.CreateDefaultService();
             Quieten(service);
             GivePort(service);
+            GiveStartLimit(service);
             return service;
         }
 
@@ -351,6 +356,15 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             service.SuppressInitialDiagnosticInformation = true;
             service.HideCommandPromptWindow = true;
         }
+
+        /// <summary>
+        /// Gives the driver <see cref="SessionTimeoutSeconds"/> to answer
+        /// once its process has started. A driver whose process ends fails
+        /// at once whatever the limit, so only a slow one waits longer.
+        /// </summary>
+        /// <param name="service">A service not yet started.</param>
+        private static void GiveStartLimit(DriverService service) =>
+            service.InitializationTimeout = _sessionTimeout;
 
         /// <summary>
         /// Replaces the port Selenium chose for the driver, which Selenium
