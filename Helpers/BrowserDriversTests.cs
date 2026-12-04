@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using OpenQA.Selenium;
 
 namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Tests
 {
@@ -142,6 +143,75 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Tests
                     }),
                     BrowserDrivers.GeckoDriverVariable,
                     BrowserDrivers.GeckoDriverNames));
+        }
+
+        /// <summary>
+        /// A browser that does not answer the driver as it starts, which reads
+        /// as "version info not in JSON", is tried again, and a later try that
+        /// starts it gives its driver.
+        /// </summary>
+        [TestMethod]
+        public void Started_TriesAgainWhenTheBrowserDidNotAnswerAtStart()
+        {
+            var tries = 0;
+            var driver = BrowserDrivers.Started(
+                () =>
+                {
+                    ++tries;
+                    if (tries < BrowserDrivers.StartAttempts)
+                    {
+                        throw new WebDriverException(
+                            "session not created: from unknown error: version "
+                            + "info not in JSON");
+                    }
+                    return null;
+                },
+                "Chrome");
+            Assert.AreEqual(BrowserDrivers.StartAttempts, tries);
+            Assert.IsNull(driver);
+        }
+
+        /// <summary>
+        /// A failure that is not a browser too slow to answer as it started is
+        /// thrown on the first try, so a real fault is not hidden or delayed.
+        /// </summary>
+        [TestMethod]
+        public void Started_ThrowsAnotherFailureAtOnce()
+        {
+            var tries = 0;
+            Assert.Throws<WebDriverException>(
+                () => BrowserDrivers.Started(
+                    () =>
+                    {
+                        ++tries;
+                        throw new WebDriverException(
+                            "session not created: This version of ChromeDriver "
+                            + "only supports Chrome version 999");
+                    },
+                    "Chrome"));
+            Assert.AreEqual(1, tries);
+        }
+
+        /// <summary>
+        /// A browser that never answers as it starts is tried
+        /// <see cref="BrowserDrivers.StartAttempts"/> times, then its failure
+        /// is thrown, so a run does not try without end.
+        /// </summary>
+        [TestMethod]
+        public void Started_ThrowsAfterTheLastTry()
+        {
+            var tries = 0;
+            Assert.Throws<WebDriverException>(
+                () => BrowserDrivers.Started(
+                    () =>
+                    {
+                        ++tries;
+                        throw new WebDriverException(
+                            "session not created: from unknown error: version "
+                            + "info not in JSON");
+                    },
+                    "Chrome"));
+            Assert.AreEqual(BrowserDrivers.StartAttempts, tries);
         }
 
         /// <summary>Reads from a dictionary in place of the environment.</summary>

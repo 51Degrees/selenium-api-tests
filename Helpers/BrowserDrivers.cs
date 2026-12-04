@@ -88,6 +88,20 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             TimeSpan.FromSeconds(SessionTimeoutSeconds);
 
         /// <summary>
+        /// The number of times a browser's start is tried. A browser that does
+        /// not answer the driver as it starts, which reads as "version info not
+        /// in JSON", was too slow or gone as it started under the load of a
+        /// runner, and a later try usually starts it.
+        /// </summary>
+        public const int StartAttempts = 3;
+
+        /// <summary>
+        /// Time left between one try to start a browser and the next.
+        /// </summary>
+        private static readonly TimeSpan _startRetryWait =
+            TimeSpan.FromSeconds(2);
+
+        /// <summary>
         /// Arguments every Chrome and Edge is given. --no-sandbox turns off
         /// the browser's sandbox, without which Chrome exits as it starts on
         /// some runners, and --disable-dev-shm-usage makes the browser write
@@ -214,15 +228,21 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             var driverPath = FindDriver(ChromeDriverVariable, ChromeDriverNames);
             StartOnce("Chrome", timeout => Visit(new ChromeDriver(
                 ChromeService(driverPath), options, timeout)));
+            // The browser is tried again when it does not answer the driver as
+            // it starts, whether the driver is the machine's or a fetched one.
             if (driverPath != null)
             {
-                return new ChromeDriver(
-                    ChromeService(driverPath), options, _sessionTimeout);
+                return Started(
+                    () => new ChromeDriver(
+                        ChromeService(driverPath), options, _sessionTimeout),
+                    "Chrome");
             }
-            return Fetched(
-                () => new ChromeDriver(
-                    ChromeService(null), options, _sessionTimeout),
-                "Chrome", ChromeDriverVariable, ChromeDriverNames);
+            return Started(
+                () => Fetched(
+                    () => new ChromeDriver(
+                        ChromeService(null), options, _sessionTimeout),
+                    "Chrome", ChromeDriverVariable, ChromeDriverNames),
+                "Chrome");
         }
 
         /// <summary>
@@ -445,6 +465,52 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
                 Console.WriteLine(line);
             }
         }
+
+        /// <summary>
+        /// Creates a driver, trying again the few times a browser that did not
+        /// answer the driver as it started needs. That failure, which reads as
+        /// "version info not in JSON", is a browser too slow or gone as it
+        /// started under the load of a runner, where a later try usually starts
+        /// it, so it is tried up to <see cref="StartAttempts"/> times. Every
+        /// other failure is thrown on the first try, so a real fault is not
+        /// hidden or delayed.
+        /// </summary>
+        /// <param name="create">Creates the driver.</param>
+        /// <param name="browser">Name of the browser, for the message.</param>
+        /// <returns>A driver, which the caller quits.</returns>
+        public static WebDriver Started(Func<WebDriver> create, string browser)
+        {
+            if (create == null)
+            {
+                throw new ArgumentNullException(nameof(create));
+            }
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    return create();
+                }
+                catch (WebDriverException e)
+                    when (attempt < StartAttempts && DidNotAnswerAtStart(e))
+                {
+                    Console.WriteLine($"{browser} did not answer the driver as "
+                        + $"it started on try {attempt} of {StartAttempts}, so "
+                        + "it is tried again. " + FirstLine(e.Message));
+                    System.Threading.Thread.Sleep(_startRetryWait);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Whether <paramref name="e"/> is a browser that did not answer the
+        /// driver as it started, which reads as "version info not in JSON",
+        /// rather than a fault a later try would not clear.
+        /// </summary>
+        /// <param name="e">A failure to create a session.</param>
+        /// <returns>True when a later try may start the browser.</returns>
+        private static bool DidNotAnswerAtStart(WebDriverException e) =>
+            e.Message != null
+            && e.Message.Contains("version info not in JSON");
 
         /// <summary>
         /// Loads a page in <paramref name="driver"/> and quits it.
