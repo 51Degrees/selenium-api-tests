@@ -88,6 +88,26 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             TimeSpan.FromSeconds(SessionTimeoutSeconds);
 
         /// <summary>
+        /// The number of times a browser's session is tried when it cannot be
+        /// created. A session that cannot be created reads as "session not
+        /// created", at times after the driver hung about a minute on a
+        /// browser too slow or gone as it started under the load of a runner,
+        /// and a later try usually creates it, so it is tried this many times.
+        /// </summary>
+        public const int StartAttempts = 3;
+
+        /// <summary>
+        /// Seconds left between one try to create a session and the next.
+        /// </summary>
+        public const int StartRetryWaitSeconds = 2;
+
+        /// <summary>
+        /// Time left between one try to create a session and the next.
+        /// </summary>
+        private static readonly TimeSpan _startRetryWait =
+            TimeSpan.FromSeconds(StartRetryWaitSeconds);
+
+        /// <summary>
         /// Arguments every Chrome and Edge is given. --no-sandbox turns off
         /// the browser's sandbox, without which Chrome exits as it starts on
         /// some runners, and --disable-dev-shm-usage makes the browser write
@@ -214,15 +234,22 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             var driverPath = FindDriver(ChromeDriverVariable, ChromeDriverNames);
             StartOnce("Chrome", timeout => Visit(new ChromeDriver(
                 ChromeService(driverPath), options, timeout)));
+            // The session is tried again when it cannot be created because the
+            // browser was too slow or gone as it started, whether the driver
+            // is the machine's or a fetched one.
             if (driverPath != null)
             {
-                return new ChromeDriver(
-                    ChromeService(driverPath), options, _sessionTimeout);
+                return Started(
+                    () => new ChromeDriver(
+                        ChromeService(driverPath), options, _sessionTimeout),
+                    "Chrome");
             }
-            return Fetched(
-                () => new ChromeDriver(
-                    ChromeService(null), options, _sessionTimeout),
-                "Chrome", ChromeDriverVariable, ChromeDriverNames);
+            return Started(
+                () => Fetched(
+                    () => new ChromeDriver(
+                        ChromeService(null), options, _sessionTimeout),
+                    "Chrome", ChromeDriverVariable, ChromeDriverNames),
+                "Chrome");
         }
 
         /// <summary>
@@ -331,15 +358,21 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             var driverPath = FindDriver(GeckoDriverVariable, GeckoDriverNames);
             StartOnce("Firefox", timeout => Visit(new FirefoxDriver(
                 FirefoxService(driverPath), options, timeout)));
+            // The session is tried again when it cannot be created because the
+            // browser was too slow or gone as it started.
             if (driverPath != null)
             {
-                return new FirefoxDriver(
-                    FirefoxService(driverPath), options, _sessionTimeout);
+                return Started(
+                    () => new FirefoxDriver(
+                        FirefoxService(driverPath), options, _sessionTimeout),
+                    "Firefox");
             }
-            return Fetched(
-                () => new FirefoxDriver(
-                    FirefoxService(null), options, _sessionTimeout),
-                "Firefox", GeckoDriverVariable, GeckoDriverNames);
+            return Started(
+                () => Fetched(
+                    () => new FirefoxDriver(
+                        FirefoxService(null), options, _sessionTimeout),
+                    "Firefox", GeckoDriverVariable, GeckoDriverNames),
+                "Firefox");
         }
 
         /// <summary>
@@ -371,15 +404,21 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
                     + "Edge, or run the Edge tests on another architecture.");
             }
             SetBinaryLocation(options, EdgeBinaryVariable, _edgeBinaryNames);
+            // The session is tried again when it cannot be created because the
+            // browser was too slow or gone as it started.
             if (driverPath != null)
             {
-                return new EdgeDriver(
-                    EdgeService(driverPath), options, _sessionTimeout);
+                return Started(
+                    () => new EdgeDriver(
+                        EdgeService(driverPath), options, _sessionTimeout),
+                    "Edge");
             }
-            return Fetched(
-                () => new EdgeDriver(
-                    EdgeService(null), options, _sessionTimeout),
-                "Edge", EdgeDriverVariable, EdgeDriverNames);
+            return Started(
+                () => Fetched(
+                    () => new EdgeDriver(
+                        EdgeService(null), options, _sessionTimeout),
+                    "Edge", EdgeDriverVariable, EdgeDriverNames),
+                "Edge");
         }
 
         /// <summary>
@@ -445,6 +484,67 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
                 Console.WriteLine(line);
             }
         }
+
+        /// <summary>
+        /// Creates a driver, trying again the few times a session that could
+        /// not be created needs. That failure reads as "session not created",
+        /// at times after the driver hung about a minute on a browser too slow
+        /// or gone as it started under the load of a runner, where a later try
+        /// usually creates the session, so it is tried up to
+        /// <see cref="StartAttempts"/> times a short wait apart. A session not
+        /// created because the driver and browser versions do not match reads
+        /// as "session not created" too, but a later try would not clear it, so
+        /// it is thrown on the first try and a real fault is not hidden or
+        /// delayed.
+        /// </summary>
+        /// <param name="create">Creates the driver.</param>
+        /// <param name="browser">Name of the browser, for the message.</param>
+        /// <returns>A driver, which the caller quits.</returns>
+        public static WebDriver Started(Func<WebDriver> create, string browser)
+        {
+            if (create == null)
+            {
+                throw new ArgumentNullException(nameof(create));
+            }
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    return create();
+                }
+                catch (Exception e)
+                    when (attempt < StartAttempts && SessionNotCreated(e))
+                {
+                    Console.WriteLine($"{browser} could not create a session on "
+                        + $"try {attempt} of {StartAttempts}, which under the "
+                        + "load of a runner is a browser too slow or gone as it "
+                        + "started, so it is tried again. "
+                        + FirstLine(e.Message));
+                    System.Threading.Thread.Sleep(_startRetryWait);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Whether <paramref name="e"/> is a session that could not be created
+        /// because the browser was too slow or gone as it started, which reads
+        /// as "session not created" and a later try usually clears, rather than
+        /// a fault a later try would not clear. The driver reports this failure
+        /// as a <see cref="WebDriverException"/> or, on some versions, an
+        /// <see cref="InvalidOperationException"/>. A session not created
+        /// because the driver and browser versions do not match reads as
+        /// "session not created" too, but names the versions ("only supports"),
+        /// so it is not treated as one a later try would clear.
+        /// </summary>
+        /// <param name="e">A failure to create a session.</param>
+        /// <returns>True when a later try may create the session.</returns>
+        private static bool SessionNotCreated(Exception e) =>
+            (e is WebDriverException || e is InvalidOperationException)
+            && e.Message != null
+            && e.Message.IndexOf(
+                "session not created", StringComparison.OrdinalIgnoreCase) >= 0
+            && e.Message.IndexOf(
+                "only supports", StringComparison.OrdinalIgnoreCase) < 0;
 
         /// <summary>
         /// Loads a page in <paramref name="driver"/> and quits it.
@@ -543,7 +643,10 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
         /// <param name="options">Options for the browser.</param>
         /// <returns>A driver, which the caller quits.</returns>
         internal static WebDriver CreateRemote(Uri url, DriverOptions options)
-            => new RemoteWebDriver(url, options.ToCapabilities(), _sessionTimeout);
+            => Started(
+                () => new RemoteWebDriver(
+                    url, options.ToCapabilities(), _sessionTimeout),
+                "the remote browser");
 
         /// <summary>
         /// Path to a driver this machine provides, or null when it provides
