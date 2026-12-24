@@ -44,7 +44,7 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
     /// relies on.
     /// </para>
     /// </remarks>
-    public static class BrowserDrivers
+    public static partial class BrowserDrivers
     {
         /// <summary>
         /// Set to the address of a Selenium grid or container to drive a
@@ -249,17 +249,41 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             }
             SetBinaryLocation(options, ChromeBinaryVariable, _chromeBinaryNames);
             var driverPath = FindDriver(ChromeDriverVariable, ChromeDriverNames);
-            StartOnce("Chrome", timeout => Visit(new ChromeDriver(
-                ChromeService(driverPath), options, timeout)));
+            StartOnce("Chrome", timeout => Visit(
+                NewChrome(driverPath, options, timeout)));
             if (driverPath != null)
             {
-                return Retried("Chrome", () => new ChromeDriver(
-                    ChromeService(driverPath), options, _sessionTimeout));
+                return Retried("Chrome", () => NewChrome(
+                    driverPath, options, _sessionTimeout));
             }
             return Fetched(
-                () => Retried("Chrome", () => new ChromeDriver(
-                    ChromeService(null), options, _sessionTimeout)),
+                () => Retried("Chrome", () => NewChrome(
+                    null, options, _sessionTimeout)),
                 "Chrome", ChromeDriverVariable, ChromeDriverNames);
+        }
+
+        /// <summary>
+        /// A Chrome session on a new driver service, through
+        /// <see cref="StartChromium"/>.
+        /// </summary>
+        private static WebDriver NewChrome(
+            string driverPath, ChromeOptions options, TimeSpan timeout)
+        {
+            var service = ChromeService(driverPath);
+            return StartChromium("Chrome", options, service,
+                () => new ChromeDriver(service, options, timeout));
+        }
+
+        /// <summary>
+        /// An Edge session on a new driver service, through
+        /// <see cref="StartChromium"/>.
+        /// </summary>
+        private static WebDriver NewEdge(
+            string driverPath, EdgeOptions options, TimeSpan timeout)
+        {
+            var service = EdgeService(driverPath);
+            return StartChromium("Edge", options, service,
+                () => new EdgeDriver(service, options, timeout));
         }
 
         /// <summary>
@@ -361,7 +385,7 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
         /// </summary>
         /// <param name="service">A service not yet started.</param>
         private static void GivePort(DriverService service) =>
-            service.Port = TestHelpers.GetRandomUnusedPort();
+            service.Port = TestHelpers.GetPortFor(service.GetType().Name);
 
         /// <summary>
         /// Creates a Firefox driver, with the options given what
@@ -427,12 +451,12 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             SetBinaryLocation(options, EdgeBinaryVariable, _edgeBinaryNames);
             if (driverPath != null)
             {
-                return Retried("Edge", () => new EdgeDriver(
-                    EdgeService(driverPath), options, _sessionTimeout));
+                return Retried("Edge", () => NewEdge(
+                    driverPath, options, _sessionTimeout));
             }
             return Fetched(
-                () => Retried("Edge", () => new EdgeDriver(
-                    EdgeService(null), options, _sessionTimeout)),
+                () => Retried("Edge", () => NewEdge(
+                    null, options, _sessionTimeout)),
                 "Edge", EdgeDriverVariable, EdgeDriverNames);
         }
 
