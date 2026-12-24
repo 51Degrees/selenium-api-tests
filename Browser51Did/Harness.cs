@@ -730,10 +730,8 @@ public static class Harness
         var limit = TimeSpan.FromSeconds(BrowserDrivers.SessionTimeoutSeconds);
         return options switch
         {
-            ChromeOptions chrome => BrowserDrivers.Retried(
-                "Chrome",
-                () => new ChromeDriver(
-                    BrowserDrivers.ChromeService(null), chrome, limit)),
+            ChromeOptions chrome =>
+                BrowserDrivers.CreateLocalChrome(null, chrome, limit),
             FirefoxOptions firefox => BrowserDrivers.Retried(
                 "Firefox",
                 () => new FirefoxDriver(

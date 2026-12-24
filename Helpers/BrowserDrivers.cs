@@ -264,6 +264,31 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
         }
 
         /// <summary>
+        /// A local Chrome session on the driver at
+        /// <paramref name="driverPath"/>, or one Selenium Manager fetches
+        /// when it is null, with a DevTools port from
+        /// <see cref="GiveDevToolsPort"/>, the checks of
+        /// <see cref="StartChromium"/> and the attempts of
+        /// <see cref="Retried{T}(string, Func{T})"/>. For callers that set up
+        /// their own options, such as the 51Did harness.
+        /// </summary>
+        /// <param name="driverPath">The driver, or null.</param>
+        /// <param name="options">Options for Chrome.</param>
+        /// <param name="timeout">Time each command may take.</param>
+        /// <returns>A driver, which the caller quits.</returns>
+        public static WebDriver CreateLocalChrome(
+            string driverPath, ChromeOptions options, TimeSpan timeout)
+        {
+            if (options == null)
+            {
+                throw new ArgumentNullException(nameof(options));
+            }
+            GiveDevToolsPort("Chrome", options);
+            return Retried(
+                "Chrome", () => NewChrome(driverPath, options, timeout));
+        }
+
+        /// <summary>
         /// A Chrome session on a new driver service, through
         /// <see cref="StartChromium"/>.
         /// </summary>
