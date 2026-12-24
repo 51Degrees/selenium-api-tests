@@ -93,6 +93,28 @@ public class DevToolsPortTests
             "DevTools requests reached the example through the proxy.");
     }
 
+    /// <summary>
+    /// Chrome's DevTools port is one the suite chose and gave to no server,
+    /// so it is not the proxy's or the example's port.
+    /// </summary>
+    [TestMethod]
+    public void CreateChrome_DevToolsPortIsGivenToNoServer()
+    {
+        _driver = BrowserDrivers.CreateChrome(new ChromeOptions());
+        var found = BrowserDrivers.DevToolsPort(_driver);
+        Assert.IsTrue(found.HasValue, "The session gave no DevTools port.");
+        var port = found.Value;
+        Console.WriteLine(
+            $"DevTools port {port}, proxy port {_proxyPort}, example port "
+            + $"{_examplePort}.");
+        Assert.AreNotEqual(_proxyPort, port);
+        Assert.AreNotEqual(_examplePort, port);
+        Assert.IsTrue(
+            TestHelpers.PortUse(port)?.StartsWith(
+                "Chrome DevTools", StringComparison.Ordinal) == true,
+            $"DevTools port {port} was not chosen by the suite.");
+    }
+
     /// <summary>Quits Chrome and stops the proxy and the example.</summary>
     [TestCleanup]
     public void Cleanup()

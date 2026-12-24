@@ -248,6 +248,7 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
                 return remote;
             }
             SetBinaryLocation(options, ChromeBinaryVariable, _chromeBinaryNames);
+            GiveDevToolsPort("Chrome", options);
             var driverPath = FindDriver(ChromeDriverVariable, ChromeDriverNames);
             StartOnce("Chrome", timeout => Visit(
                 NewChrome(driverPath, options, timeout)));
@@ -449,6 +450,7 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
                     + "Edge, or run the Edge tests on another architecture.");
             }
             SetBinaryLocation(options, EdgeBinaryVariable, _edgeBinaryNames);
+            GiveDevToolsPort("Edge", options);
             if (driverPath != null)
             {
                 return Retried("Edge", () => NewEdge(

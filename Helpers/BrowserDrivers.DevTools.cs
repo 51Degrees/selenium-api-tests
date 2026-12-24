@@ -35,6 +35,31 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
         private static int _portsWritten;
 
         /// <summary>
+        /// Gives the options a DevTools port from
+        /// <see cref="TestHelpers.GetPortFor"/> when they carry none. Left
+        /// to itself, ChromeDriver passes port 0 and the browser takes the
+        /// port the operating system offers on 127.0.0.1, which can be a
+        /// port a server of the suite holds on ::1. A port from
+        /// <see cref="TestHelpers.GetPortFor"/> is free on IPv4 and IPv6 when
+        /// chosen and is given to no server in the run. Options used for one
+        /// session after another keep the port, as each session ends before
+        /// the next starts. A port the caller set is kept, and
+        /// <see cref="StartChromium"/> checks it.
+        /// </summary>
+        /// <param name="browser">Name of the browser.</param>
+        /// <param name="options">Options for the browser.</param>
+        internal static void GiveDevToolsPort(
+            string browser, ChromiumOptions options)
+        {
+            if (RequestedDevToolsPort(options).HasValue == false)
+            {
+                options.AddArgument(DevToolsPortArgument
+                    + TestHelpers.GetPortFor(DevToolsUse(browser))
+                        .ToString(CultureInfo.InvariantCulture));
+            }
+        }
+
+        /// <summary>
         /// The DevTools port the options ask for, or null when they leave
         /// the choice to the driver. The last such argument wins, as it does
         /// in Chrome.
