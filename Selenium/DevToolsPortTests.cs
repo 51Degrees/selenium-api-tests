@@ -182,6 +182,36 @@ public class DevToolsPortTests
         Assert.AreEqual(firstPort, secondPort);
     }
 
+    /// <summary>
+    /// A clash found before Chrome starts leaves no driver listening, as the
+    /// driver service started for the session is ended.
+    /// </summary>
+    [TestMethod]
+    public void CreateChrome_ClashBeforeTheStart_LeavesNoDriverRunning()
+    {
+        var options = new ChromeOptions();
+        options.AddArgument($"--remote-debugging-port={_proxyPort}");
+        var failure = Assert.Throws<DevToolsPortClashException>(
+            () => _driver = BrowserDrivers.CreateChrome(options));
+        var match = System.Text.RegularExpressions.Regex.Match(
+            failure.Message, @"Driver port (\d+)\.");
+        Assert.IsTrue(match.Success, "The failure names no driver port.");
+        var driverPort = int.Parse(
+            match.Groups[1].Value,
+            System.Globalization.CultureInfo.InvariantCulture);
+        var listening = IPGlobalProperties.GetIPGlobalProperties()
+            .GetActiveTcpListeners()
+            .Where(l => l.Port == driverPort)
+            .Select(l => l.Address.ToString())
+            .ToList();
+        Console.WriteLine(
+            $"After the clash, listeners on driver port {driverPort}: "
+            + (listening.Count == 0 ? "none" : string.Join(", ", listening))
+            + ".");
+        Assert.AreEqual(0, listening.Count,
+            $"A driver is still listening on port {driverPort}.");
+    }
+
     /// <summary>Quits Chrome and stops the proxy and the example.</summary>
     [TestCleanup]
     public void Cleanup()

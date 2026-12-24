@@ -735,7 +735,7 @@ public static class Harness
             FirefoxOptions firefox => BrowserDrivers.Retried(
                 "Firefox",
                 () => new FirefoxDriver(
-                    BrowserDrivers.FirefoxService(null), firefox, limit)),
+                    BrowserDrivers.Started("Firefox", BrowserDrivers.FirefoxService(null)), firefox, limit)),
             _ => throw new ArgumentOutOfRangeException(
                 nameof(options),
                 $"{options.GetType().Name} is not a browser these tests use."),
