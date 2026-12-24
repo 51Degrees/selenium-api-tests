@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
@@ -113,6 +114,72 @@ public class DevToolsPortTests
             TestHelpers.PortUse(port)?.StartsWith(
                 "Chrome DevTools", StringComparison.Ordinal) == true,
             $"DevTools port {port} was not chosen by the suite.");
+    }
+
+    /// <summary>
+    /// A DevTools port the suite chose but something else took before
+    /// Chrome started fails naming the port and where it is held, rather
+    /// than as a session that was not created.
+    /// </summary>
+    [TestMethod]
+    public void CreateChrome_DevToolsPortTakenBeforeTheStart_FailsNamingIt()
+    {
+        var port = TestHelpers.GetPortFor(BrowserDrivers.DevToolsUse("Chrome"));
+        using var taker = new Socket(
+            AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        taker.Bind(new IPEndPoint(IPAddress.Loopback, port));
+        taker.Listen(1);
+        var options = new ChromeOptions();
+        options.AddArgument($"{BrowserDrivers.DevToolsPortArgument}{port}");
+        Exception failure = null;
+        try
+        {
+            _driver = BrowserDrivers.CreateChrome(options);
+        }
+        catch (Exception e)
+        {
+            failure = e;
+        }
+        Console.WriteLine(failure == null
+            ? $"Chrome started with DevTools port {port} held on 127.0.0.1."
+            : $"Failure: {failure.GetType().Name}: {failure.Message}");
+        Assert.IsInstanceOfType<DevToolsPortClashException>(failure);
+        StringAssert.Contains(
+            failure.Message, $"DevTools port {port} is held on 127.0.0.1");
+    }
+
+    /// <summary>
+    /// Options used for one session after another keep their DevTools port,
+    /// and the second start is not refused while connections to the first
+    /// browser's port are in TIME_WAIT.
+    /// </summary>
+    [TestMethod]
+    public void CreateChrome_SameOptionsAfterQuit_StartsAgainOnTheSamePort()
+    {
+        var options = new ChromeOptions();
+        var first = BrowserDrivers.CreateChrome(options);
+        int? firstPort;
+        try
+        {
+            first.Navigate().GoToUrl($"http://localhost:{_proxyPort}/");
+            firstPort = BrowserDrivers.DevToolsPort(first);
+        }
+        finally
+        {
+            first.Quit();
+        }
+        Assert.IsTrue(firstPort.HasValue, "The first session gave no port.");
+        var waiting = IPGlobalProperties.GetIPGlobalProperties()
+            .GetActiveTcpConnections()
+            .Count(c => c.LocalEndPoint.Port == firstPort.Value
+                && c.State == TcpState.TimeWait);
+        Console.WriteLine(
+            $"After the first session quit, {waiting} connection(s) on its "
+            + $"DevTools port {firstPort.Value} are in TIME_WAIT.");
+        _driver = BrowserDrivers.CreateChrome(options);
+        var secondPort = BrowserDrivers.DevToolsPort(_driver);
+        Console.WriteLine($"The second session's DevTools port is {secondPort}.");
+        Assert.AreEqual(firstPort, secondPort);
     }
 
     /// <summary>Quits Chrome and stops the proxy and the example.</summary>

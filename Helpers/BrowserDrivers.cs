@@ -686,7 +686,7 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
         /// <param name="variable">Variable that would name the driver.</param>
         /// <param name="names">File names looked for on the path.</param>
         /// <returns>A driver, which the caller quits.</returns>
-        private static WebDriver Fetched(
+        internal static WebDriver Fetched(
             Func<WebDriver> create,
             string browser,
             string variable,
@@ -696,7 +696,7 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             {
                 return create();
             }
-            catch (Exception e)
+            catch (Exception e) when (e is DevToolsPortClashException == false)
             {
                 throw new WebDriverException(
                     $"No {browser} driver on this machine, so Selenium "

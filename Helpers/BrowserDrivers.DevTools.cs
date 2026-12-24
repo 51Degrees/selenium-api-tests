@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using FiftyOne.Pipeline.Cloud.SeleniumTests.Examples;
 using FiftyOne.Pipeline.Cloud.Tests.Common.Helpers;
 using OpenQA.Selenium;
@@ -162,7 +165,8 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
         /// Starts a local Chrome or Edge session through
         /// <paramref name="create"/>, writing the ports it uses, and stops
         /// it with a <see cref="DevToolsPortClashException"/> when its
-        /// DevTools port is the port of something else the suite runs.
+        /// DevTools port is the port of something else the suite runs or is
+        /// held when the browser is about to start.
         /// </summary>
         /// <param name="browser">Name of the browser.</param>
         /// <param name="options">Options for the browser.</param>
@@ -173,15 +177,59 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             string browser,
             ChromiumOptions options,
             DriverService service,
-            Func<WebDriver> create)
+            Func<WebDriver> create) =>
+            StartChromium(
+                browser,
+                RequestedDevToolsPort(options),
+                service.Port,
+                create,
+                DevToolsPort,
+                driver => driver.Quit(),
+                DevToolsPortHolders);
+
+        /// <summary>
+        /// As <see cref="StartChromium(string, ChromiumOptions, DriverService, Func{WebDriver})"/>,
+        /// with the session's DevTools port, its ending and the check of who
+        /// holds a port given as functions, so every branch can be tested
+        /// without a browser.
+        /// </summary>
+        /// <typeparam name="T">The session.</typeparam>
+        /// <param name="browser">Name of the browser.</param>
+        /// <param name="requested">The DevTools port the options set.</param>
+        /// <param name="driverPort">The driver's port.</param>
+        /// <param name="create">Creates the session.</param>
+        /// <param name="devToolsPortOf">The session's DevTools port.</param>
+        /// <param name="quit">Ends the session.</param>
+        /// <param name="holders">
+        /// The loopback addresses something holds a port on, as the browser
+        /// would find them when it listens.
+        /// </param>
+        /// <returns>The session.</returns>
+        internal static T StartChromium<T>(
+            string browser,
+            int? requested,
+            int driverPort,
+            Func<T> create,
+            Func<T, int?> devToolsPortOf,
+            Action<T> quit,
+            Func<int, IReadOnlyList<string>> holders)
         {
-            var requested = RequestedDevToolsPort(options);
             var servers = ServersSinceLastSession();
             if (requested.HasValue)
             {
-                ThrowOnClash(browser, requested.Value, service.Port, servers);
+                ThrowOnClash(browser, requested.Value, driverPort, servers);
+                var held = holders(requested.Value);
+                if (held.Count > 0)
+                {
+                    throw new DevToolsPortClashException(
+                        $"{browser}'s DevTools port {requested.Value} is "
+                        + $"held on {string.Join(" and ", held)} before "
+                        + $"{browser} starts, so {browser} cannot listen on "
+                        + "it or the driver's requests can reach another "
+                        + $"server. Driver port {driverPort}. {servers}");
+                }
             }
-            WebDriver driver;
+            T driver;
             try
             {
                 driver = create();
@@ -190,26 +238,151 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             {
                 Console.WriteLine(PortsLine(
                     browser, "did not start",
-                    requested, service.Port, servers)
+                    requested, driverPort, servers)
                     + " " + FirstLine(e.Message));
+                var held = requested.HasValue
+                    ? holders(requested.Value)
+                    : Array.Empty<string>();
+                if (held.Count > 0)
+                {
+                    throw new DevToolsPortClashException(
+                        $"{browser} did not start, and its DevTools port "
+                        + $"{requested.Value} is held on "
+                        + $"{string.Join(" and ", held)}. A server other than "
+                        + $"{browser}'s DevTools, or a {browser} that did not "
+                        + "end, holds it. Driver port "
+                        + $"{driverPort}. {servers} The driver said: "
+                        + FirstLine(e.Message),
+                        e);
+                }
                 throw;
             }
-            var port = DevToolsPort(driver) ?? requested;
+            var port = devToolsPortOf(driver) ?? requested;
             Console.WriteLine(PortsLine(
-                browser, "session created", port, service.Port, servers));
+                browser, "session created", port, driverPort, servers));
             if (port.HasValue)
             {
                 try
                 {
-                    ThrowOnClash(browser, port.Value, service.Port, servers);
+                    ThrowOnClash(browser, port.Value, driverPort, servers);
                 }
                 catch
                 {
-                    driver.Quit();
+                    quit(driver);
                     throw;
                 }
             }
             return driver;
+        }
+
+        /// <summary>
+        /// The addresses on which a listening socket holds
+        /// <paramref name="port"/>, of 127.0.0.1, ::1 and the IPv4 and IPv6
+        /// wildcards. A listener on 127.0.0.1 or a wildcard stops the browser
+        /// listening on the port, and one on ::1 or the IPv6 wildcard can take
+        /// a request for localhost. The operating system's list of listeners
+        /// is read, so connections left in TIME_WAIT by the previous session
+        /// on the same options are not counted, on Linux, macOS and Windows
+        /// alike. The list names no owner, so a browser that did not end
+        /// counts as a holder like any other process.
+        /// </summary>
+        /// <remarks>
+        /// The suite cannot hold the port for the browser until it listens.
+        /// The browser binds the port itself from its command line, a
+        /// listening socket held by the suite would stop that bind, and
+        /// Chromium takes no socket from its parent. This check, made just
+        /// before each start, narrows the time in which something else can
+        /// take the port, and the check after a failed start names a port
+        /// taken in that time.
+        /// </remarks>
+        /// <param name="port">The DevTools port.</param>
+        /// <returns>The addresses, or none.</returns>
+        internal static IReadOnlyList<string> DevToolsPortHolders(int port)
+        {
+            IPEndPoint[] listeners;
+            try
+            {
+                listeners = IPGlobalProperties.GetIPGlobalProperties()
+                    .GetActiveTcpListeners();
+            }
+            catch (Exception e) when (
+                e is NetworkInformationException
+                || e is PlatformNotSupportedException
+                || e is UnauthorizedAccessException)
+            {
+                WriteListenerFallback(e);
+                return BoundHolders(port);
+            }
+            return listeners
+                .Where(l => l.Port == port && _watchedAddresses.Contains(l.Address))
+                .Select(l => l.Address.ToString())
+                .Distinct()
+                .ToList();
+        }
+
+        private static readonly IPAddress[] _watchedAddresses =
+        {
+            IPAddress.Loopback, IPAddress.IPv6Loopback,
+            IPAddress.Any, IPAddress.IPv6Any,
+        };
+
+        private static bool _listenerFallbackWritten;
+
+        private static void WriteListenerFallback(Exception e)
+        {
+            if (_listenerFallbackWritten == false)
+            {
+                _listenerFallbackWritten = true;
+                Console.WriteLine(
+                    "The list of TCP listeners could not be read, so DevTools "
+                    + "ports are checked by binding them, which can count a "
+                    + "port in TIME_WAIT as held. " + FirstLine(e.Message));
+            }
+        }
+
+        /// <summary>
+        /// The loopback addresses <paramref name="port"/> cannot be bound on,
+        /// for a machine whose list of listeners cannot be read.
+        /// </summary>
+        private static IReadOnlyList<string> BoundHolders(int port)
+        {
+            var held = new List<string>();
+            if (CanBind(IPAddress.Loopback, port) == false)
+            {
+                held.Add(IPAddress.Loopback.ToString());
+            }
+            if (Socket.OSSupportsIPv6 && CanBind(IPAddress.IPv6Loopback, port) == false)
+            {
+                held.Add(IPAddress.IPv6Loopback.ToString());
+            }
+            return held;
+        }
+
+        private static bool CanBind(IPAddress address, int port)
+        {
+            try
+            {
+                using var socket = new Socket(
+                    address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+                if (address.AddressFamily == AddressFamily.InterNetworkV6)
+                {
+                    socket.DualMode = false;
+                }
+                socket.Bind(new IPEndPoint(address, port));
+                return true;
+            }
+            catch (SocketException e) when (
+                e.SocketErrorCode == SocketError.AddressAlreadyInUse
+                || e.SocketErrorCode == SocketError.AccessDenied)
+            {
+                return false;
+            }
+            catch (SocketException) when (
+                address.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                // No IPv6 loopback on this machine, so nothing holds it.
+                return true;
+            }
         }
 
         private static void ThrowOnClash(
@@ -287,7 +460,10 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
                 if (Uri.TryCreate(value, UriKind.Absolute, out var url))
                 {
                     yield return new KeyValuePair<int, string>(
-                        url.Port, $"the example at {variable}");
+                        url.Port,
+                        variable == ExampleApps.DemoUrlVar
+                            ? $"the demo at {variable}"
+                            : $"the example at {variable}");
                 }
             }
         }
@@ -304,6 +480,14 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
         /// <param name="message">Names both ports.</param>
         public DevToolsPortClashException(string message)
             : base(message)
+        {
+        }
+
+        /// <summary>Creates the exception.</summary>
+        /// <param name="message">Names the port.</param>
+        /// <param name="inner">What the driver said.</param>
+        public DevToolsPortClashException(string message, Exception inner)
+            : base(message, inner)
         {
         }
     }
