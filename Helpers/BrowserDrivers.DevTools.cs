@@ -177,15 +177,32 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             string browser,
             ChromiumOptions options,
             DriverService service,
-            Func<WebDriver> create) =>
-            StartChromium(
-                browser,
-                RequestedDevToolsPort(options),
-                service.Port,
-                create,
-                DevToolsPort,
-                driver => driver.Quit(),
-                DevToolsPortHolders);
+            Func<WebDriver> create)
+        {
+            var created = false;
+            try
+            {
+                return StartChromium(
+                    browser,
+                    RequestedDevToolsPort(options),
+                    service.Port,
+                    () =>
+                    {
+                        created = true;
+                        return create();
+                    },
+                    DevToolsPort,
+                    driver => driver.Quit(),
+                    DevToolsPortHolders);
+            }
+            catch (Exception) when (created == false)
+            {
+                // The port check stopped the start before the session was
+                // asked for, so nothing else ends the driver started for it.
+                service.Dispose();
+                throw;
+            }
+        }
 
         /// <summary>
         /// As <see cref="StartChromium(string, ChromiumOptions, DriverService, Func{WebDriver})"/>,

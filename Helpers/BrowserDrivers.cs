@@ -295,7 +295,9 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
         private static WebDriver NewChrome(
             string driverPath, ChromeOptions options, TimeSpan timeout)
         {
-            var service = ChromeService(driverPath);
+            // The driver is started first, so the DevTools port is
+            // checked just before the browser starts.
+            var service = Started("Chrome", ChromeService(driverPath));
             return StartChromium("Chrome", options, service,
                 () => new ChromeDriver(service, options, timeout));
         }
@@ -307,7 +309,9 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
         private static WebDriver NewEdge(
             string driverPath, EdgeOptions options, TimeSpan timeout)
         {
-            var service = EdgeService(driverPath);
+            // The driver is started first, so the DevTools port is
+            // checked just before the browser starts.
+            var service = Started("Edge", EdgeService(driverPath));
             return StartChromium("Edge", options, service,
                 () => new EdgeDriver(service, options, timeout));
         }
@@ -396,6 +400,84 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             return service;
         }
 
+        /// <summary>
+        /// Seconds a driver service may take to answer after it is started,
+        /// in place of Selenium's 20. In 230 passing jobs of the Varnish
+        /// module's browser tests, the slowest Firefox test, which starts the
+        /// driver and the browser twice and loads a page, took 63 s and the
+        /// 99th percentile 41 s, and one geckodriver did not answer within
+        /// 20 s on a runner where Firefox's first start had just taken
+        /// 18.8 s. A driver that has not answered in this time fails naming
+        /// the browser, the limit and how long it was waited for.
+        /// </summary>
+        public const int DriverStartTimeoutSeconds = 60;
+
+        /// <summary>
+        /// Starts <paramref name="service"/> within
+        /// <see cref="DriverStartTimeoutSeconds"/> and writes how long it
+        /// took to answer.
+        /// </summary>
+        /// <typeparam name="T">The driver service.</typeparam>
+        /// <param name="browser">Name of the browser.</param>
+        /// <param name="service">A service not yet started.</param>
+        /// <returns>The service, running.</returns>
+        internal static T Started<T>(string browser, T service)
+            where T : DriverService =>
+            Started(browser, service,
+                TimeSpan.FromSeconds(DriverStartTimeoutSeconds));
+
+        /// <summary>
+        /// As <see cref="Started{T}(string, T)"/> with the limit given, so
+        /// the failure can be tested without waiting the full limit.
+        /// </summary>
+        internal static T Started<T>(string browser, T service, TimeSpan limit)
+            where T : DriverService
+        {
+            if (service == null)
+            {
+                throw new ArgumentNullException(nameof(service));
+            }
+            service.InitializationTimeout = limit;
+            if (string.IsNullOrEmpty(service.DriverServicePath))
+            {
+                // Selenium Manager names the driver only when the session
+                // is created, so the service starts then, with the limit.
+                return service;
+            }
+            var watch = Stopwatch.StartNew();
+            try
+            {
+                service.StartAsync().GetAwaiter().GetResult();
+            }
+            catch (WebDriverException e) when (service.IsRunning == false
+                || e.Message.StartsWith(
+                    "Timed out waiting for driver service",
+                    StringComparison.Ordinal))
+            {
+                var waited = Seconds(watch);
+                // IsRunning reads HasExited on the Process Selenium started,
+                // so it sees a driver that ended while the last status
+                // request was still waiting. ProcessId cannot: it is 0 once
+                // the process has ended.
+                var exited = service.IsRunning == false;
+                service.Dispose();
+                throw new WebDriverException(
+                    (exited
+                        ? $"{browser}'s driver exited without answering. It "
+                            + $"was waited on for {waited} s, against a start "
+                            + $"limit of {limit.TotalSeconds:0} s. "
+                        : $"{browser}'s driver did not answer within its start "
+                            + $"limit of {limit.TotalSeconds:0} s. It was "
+                            + $"waited on for {waited} s at "
+                            + $"{service.ServiceUrl}. ")
+                    + FirstLine(e.Message),
+                    e);
+            }
+            Console.WriteLine(
+                $"{browser}'s driver answered in {Seconds(watch)} s.");
+            return service;
+        }
+
         private static void Quieten(DriverService service)
         {
             service.SuppressInitialDiagnosticInformation = true;
@@ -434,15 +516,15 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
                 options, FirefoxBinaryVariable, _firefoxBinaryNames);
             var driverPath = FindDriver(GeckoDriverVariable, GeckoDriverNames);
             StartOnce("Firefox", timeout => Visit(new FirefoxDriver(
-                FirefoxService(driverPath), options, timeout)));
+                Started("Firefox", FirefoxService(driverPath)), options, timeout)));
             if (driverPath != null)
             {
                 return Retried("Firefox", () => new FirefoxDriver(
-                    FirefoxService(driverPath), options, _sessionTimeout));
+                    Started("Firefox", FirefoxService(driverPath)), options, _sessionTimeout));
             }
             return Fetched(
                 () => Retried("Firefox", () => new FirefoxDriver(
-                    FirefoxService(null), options, _sessionTimeout)),
+                    Started("Firefox", FirefoxService(null)), options, _sessionTimeout)),
                 "Firefox", GeckoDriverVariable, GeckoDriverNames);
         }
 
