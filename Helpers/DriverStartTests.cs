@@ -8,8 +8,9 @@ using OpenQA.Selenium.Chrome;
 namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Tests;
 
 /// <summary>
-/// Checks how a driver service that does not answer is reported. Stand-in
-/// drivers that never listen are used, so no browser is started.
+/// Checks how a driver service that does not answer is reported. A stand-in
+/// driver that never listens is used, on every operating system, so no
+/// browser is started.
 /// </summary>
 [TestClass]
 public class DriverStartTests
@@ -36,7 +37,7 @@ public class DriverStartTests
     [TestMethod]
     public void Started_DriverThatNeverAnswers_FailsNamingBrowserLimitAndWait()
     {
-        var e = StartStandIn("sleep 30");
+        var e = StartStandIn("silent");
         StringAssert.StartsWith(
             e.Message,
             "Chrome's driver did not answer within its start limit of 2 s. "
@@ -50,7 +51,7 @@ public class DriverStartTests
     [TestMethod]
     public void Started_DriverThatExitsAtOnce_SaysItExited()
     {
-        var e = StartStandIn("exit 3");
+        var e = StartStandIn("exit");
         StringAssert.StartsWith(
             e.Message,
             "Chrome's driver exited without answering. It was waited on for ");
@@ -58,24 +59,28 @@ public class DriverStartTests
     }
 
     /// <summary>
-    /// Starts a stand-in chromedriver whose script is
-    /// <paramref name="body"/> with a 2-second limit, and returns what
-    /// stopped it.
+    /// Names the variable the stand-in driver reads to choose how it fails.
     /// </summary>
-    private static WebDriverException StartStandIn(string body)
+    public const string StandInDriverVariable = "_51DEGREES_STAND_IN_DRIVER";
+
+    /// <summary>
+    /// Starts the stand-in driver built next to the tests, in the
+    /// <paramref name="mode"/> it reads from
+    /// <see cref="StandInDriverVariable"/>, with a 2-second limit, and
+    /// returns what stopped it.
+    /// </summary>
+    /// <param name="mode">"exit" to end at once, or "silent" to wait.</param>
+    private static WebDriverException StartStandIn(string mode)
     {
-        if (OperatingSystem.IsWindows())
-        {
-            Assert.Inconclusive("The stand-in driver is a shell script.");
-            return null;
-        }
-        var directory = Directory.CreateTempSubdirectory("stand-in-driver");
+        var driver = Path.Combine(
+            AppContext.BaseDirectory,
+            "FiftyOne.SeleniumTests.StandInDriver"
+                + (OperatingSystem.IsWindows() ? ".exe" : string.Empty));
+        Assert.IsTrue(File.Exists(driver), $"No stand-in driver at {driver}.");
+        var before = Environment.GetEnvironmentVariable(StandInDriverVariable);
+        Environment.SetEnvironmentVariable(StandInDriverVariable, mode);
         try
         {
-            var driver = Path.Combine(directory.FullName, "chromedriver");
-            File.WriteAllText(driver, $"#!/bin/sh\n{body}\n");
-            File.SetUnixFileMode(driver, UnixFileMode.UserRead
-                | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             var service = ChromeDriverService.CreateDefaultService(driver);
             var e = Assert.Throws<WebDriverException>(() =>
                 BrowserDrivers.Started(
@@ -85,7 +90,7 @@ public class DriverStartTests
         }
         finally
         {
-            directory.Delete(true);
+            Environment.SetEnvironmentVariable(StandInDriverVariable, before);
         }
     }
 }
