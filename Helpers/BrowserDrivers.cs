@@ -455,9 +455,11 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
                     StringComparison.Ordinal))
             {
                 var waited = Seconds(watch);
-                var exited = e.Message.Contains(
-                        "exited unexpectedly", StringComparison.Ordinal)
-                    || DriverExited(service);
+                // IsRunning reads HasExited on the Process Selenium started,
+                // so it sees a driver that ended while the last status
+                // request was still waiting. ProcessId cannot: it is 0 once
+                // the process has ended.
+                var exited = service.IsRunning == false;
                 service.Dispose();
                 throw new WebDriverException(
                     (exited
@@ -474,31 +476,6 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             Console.WriteLine(
                 $"{browser}'s driver answered in {Seconds(watch)} s.");
             return service;
-        }
-
-        /// <summary>
-        /// True when the driver's process has ended, false when it is still
-        /// running or was never started.
-        /// </summary>
-        private static bool DriverExited(DriverService service)
-        {
-            if (service.ProcessId <= 0)
-            {
-                return false;
-            }
-            try
-            {
-                using var process = Process.GetProcessById(service.ProcessId);
-                return process.HasExited;
-            }
-            catch (ArgumentException)
-            {
-                return true;
-            }
-            catch (InvalidOperationException)
-            {
-                return true;
-            }
         }
 
         private static void Quieten(DriverService service)

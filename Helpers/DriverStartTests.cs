@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using OpenQA.Selenium;
@@ -59,6 +62,45 @@ public class DriverStartTests
     }
 
     /// <summary>
+    /// A driver that exits while Selenium's status request to it is still
+    /// waiting is reported as having exited. A listener that takes the
+    /// connection and never answers holds the request until the limit, as a
+    /// slow refusal of a closed port does on Windows, so Selenium's own check
+    /// that the process is running is not made again before the limit.
+    /// </summary>
+    [TestMethod]
+    public void Started_DriverExitsWhileTheStatusRequestWaits_SaysItExited()
+    {
+        var service = ChromeDriverService.CreateDefaultService(StandInPath());
+        var holders = new List<TcpListener>();
+        try
+        {
+            foreach (var address in new[] { IPAddress.Loopback, IPAddress.IPv6Loopback })
+            {
+                var holder = new TcpListener(address, service.Port);
+                try
+                {
+                    holder.Start();
+                    holders.Add(holder);
+                }
+                catch (SocketException)
+                {
+                    // No IPv6 loopback here; the IPv4 holder is enough.
+                }
+            }
+            var e = StartStandIn("exit", service);
+            StringAssert.StartsWith(
+                e.Message,
+                "Chrome's driver exited without answering. It was waited on for ");
+            StringAssert.Contains(e.Message, "Timed out waiting for driver service");
+        }
+        finally
+        {
+            holders.ForEach(h => h.Stop());
+        }
+    }
+
+    /// <summary>
     /// Names the variable the stand-in driver reads to choose how it fails.
     /// </summary>
     public const string StandInDriverVariable = "_51DEGREES_STAND_IN_DRIVER";
@@ -70,18 +112,30 @@ public class DriverStartTests
     /// returns what stopped it.
     /// </summary>
     /// <param name="mode">"exit" to end at once, or "silent" to wait.</param>
-    private static WebDriverException StartStandIn(string mode)
+    private static WebDriverException StartStandIn(string mode) =>
+        StartStandIn(mode, ChromeDriverService.CreateDefaultService(StandInPath()));
+
+    /// <summary>The stand-in driver built next to the tests.</summary>
+    private static string StandInPath()
     {
         var driver = Path.Combine(
             AppContext.BaseDirectory,
             "FiftyOne.SeleniumTests.StandInDriver"
                 + (OperatingSystem.IsWindows() ? ".exe" : string.Empty));
         Assert.IsTrue(File.Exists(driver), $"No stand-in driver at {driver}.");
+        return driver;
+    }
+
+    /// <summary>
+    /// As <see cref="StartStandIn(string)"/>, on a service the caller made.
+    /// </summary>
+    private static WebDriverException StartStandIn(
+        string mode, ChromeDriverService service)
+    {
         var before = Environment.GetEnvironmentVariable(StandInDriverVariable);
         Environment.SetEnvironmentVariable(StandInDriverVariable, mode);
         try
         {
-            var service = ChromeDriverService.CreateDefaultService(driver);
             var e = Assert.Throws<WebDriverException>(() =>
                 BrowserDrivers.Started(
                     "Chrome", service, TimeSpan.FromSeconds(2)));
