@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 
 namespace FiftyOne.Pipeline.Cloud.Tests.Common.Helpers;
 
@@ -18,7 +19,16 @@ public static partial class TestHelpers
 
     private static readonly object _portsLock = new object();
 
-    private static readonly HashSet<int> _portsGiven = new HashSet<int>();
+    /// <summary>
+    /// Each port given in this run, with what it was given for: the file and
+    /// line that asked for a server's port, or the use a browser driver
+    /// names.
+    /// </summary>
+    private static readonly Dictionary<int, string> _portsGiven =
+        new Dictionary<int, string>();
+
+    /// <summary>The ports given in this run, in the order given.</summary>
+    private static readonly List<int> _portsInOrder = new List<int>();
 
     /// <summary>
     /// A port for a server this suite starts on this machine, the test pages,
@@ -34,9 +44,73 @@ public static partial class TestHelpers
     /// already be held on ::1, and a client asking for localhost then reaches
     /// the listener on ::1 rather than the driver.
     /// </remarks>
+    /// <param name="callerFile">
+    /// Filled in by the compiler, and recorded with the port so a clash can
+    /// name the server it was given to.
+    /// </param>
+    /// <param name="callerLine">Filled in by the compiler.</param>
     /// <returns>The port.</returns>
-    public static int GetRandomUnusedPort() =>
-        GetRandomUnusedPort(OfferedPort);
+    public static int GetRandomUnusedPort(
+        [CallerFilePath] string callerFile = "",
+        [CallerLineNumber] int callerLine = 0) =>
+        GetPortFor(
+            $"the server started at {FileName(callerFile)}:{callerLine}");
+
+    /// <summary>
+    /// As <see cref="GetRandomUnusedPort(string, int)"/>, recording
+    /// <paramref name="use"/> as what the port was given for.
+    /// </summary>
+    /// <param name="use">What the port is for, such as Chrome DevTools.</param>
+    /// <returns>The port.</returns>
+    public static int GetPortFor(string use) =>
+        GetRandomUnusedPort(OfferedPort, use);
+
+    /// <summary>
+    /// What <paramref name="port"/> was given for in this run, or null when
+    /// it was not given.
+    /// </summary>
+    /// <param name="port">The port.</param>
+    /// <returns>What the port was given for, or null.</returns>
+    public static string PortUse(int port)
+    {
+        lock (_portsLock)
+        {
+            return _portsGiven.TryGetValue(port, out var use) ? use : null;
+        }
+    }
+
+    /// <summary>
+    /// The ports given in this run after the first <paramref name="skip"/>,
+    /// with what each was given for, in the order given.
+    /// </summary>
+    /// <param name="skip">Ports to leave out, from the start.</param>
+    /// <returns>The ports and their uses.</returns>
+    public static IReadOnlyList<KeyValuePair<int, string>> PortsGivenAfter(
+        int skip)
+    {
+        lock (_portsLock)
+        {
+            return _portsInOrder.Skip(skip)
+                .Select(port => new KeyValuePair<int, string>(
+                    port, _portsGiven[port]))
+                .ToList();
+        }
+    }
+
+    /// <summary>The number of ports given in this run.</summary>
+    public static int PortsGivenCount
+    {
+        get
+        {
+            lock (_portsLock)
+            {
+                return _portsInOrder.Count;
+            }
+        }
+    }
+
+    private static string FileName(string path) =>
+        path.Replace('\\', '/').Split('/').Last();
 
     /// <summary>
     /// As <see cref="GetRandomUnusedPort()"/>, taking each candidate from
@@ -44,8 +118,10 @@ public static partial class TestHelpers
     /// operating system would only offer by chance.
     /// </summary>
     /// <param name="offer">Gives a candidate port.</param>
+    /// <param name="use">What the port is for.</param>
     /// <returns>The port.</returns>
-    internal static int GetRandomUnusedPort(Func<int> offer)
+    internal static int GetRandomUnusedPort(
+        Func<int> offer, string use = "a test")
     {
         if (offer == null)
         {
@@ -56,8 +132,9 @@ public static partial class TestHelpers
             for (var offered = 0; offered < PortOfferLimit; offered++)
             {
                 var port = offer();
-                if (IsPortFree(port) && _portsGiven.Add(port))
+                if (IsPortFree(port) && _portsGiven.TryAdd(port, use))
                 {
+                    _portsInOrder.Add(port);
                     return port;
                 }
             }
