@@ -113,7 +113,9 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Examples
         }
 
         private const string DemoLangVar = "_51DEGREES_DEMO_LANG";
-        private const string DemoUrlVar = "_51DEGREES_DEMO_URL";
+
+        /// <summary>Holds the URL of a demo that is already running.</summary>
+        public const string DemoUrlVar = "_51DEGREES_DEMO_URL";
 
         /// <summary>
         /// The selected demo's language (_51DEGREES_DEMO_LANG, default

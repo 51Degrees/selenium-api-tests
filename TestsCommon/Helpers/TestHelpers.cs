@@ -1,7 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Net;
-using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -10,7 +9,7 @@ namespace FiftyOne.Pipeline.Cloud.Tests.Common.Helpers
     /// <summary>
     /// Helpers for cloud integration tests.
     /// </summary>
-    public static class TestHelpers
+    public static partial class TestHelpers
     {
 
         /// <summary>
@@ -137,20 +136,6 @@ namespace FiftyOne.Pipeline.Cloud.Tests.Common.Helpers
             Task listenTask = server.HandleIncomingConnections(token);
             listenTask.GetAwaiter();
             return new ServerListener(listener, server);
-        }
-
-        /// <summary>
-        /// Start a new TcpListener with the port as 0 so that the OS assigns an
-        /// available port. Record this then close the listener. This ensures
-        /// that a 'randomly' generated port number is free.
-        /// </summary>
-        public static int GetRandomUnusedPort()
-        {
-            var listener = new TcpListener(IPAddress.Any, 0);
-            listener.Start();
-            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            listener.Stop();
-            return port;
         }
 
         /// <summary>

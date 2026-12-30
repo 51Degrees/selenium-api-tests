@@ -17,6 +17,15 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- A stand-in driver that never answers, which DriverStartTests start
+         in place of a real driver. It is its own executable, built next to
+         the tests, so the same test runs on every operating system. -->
+    <Compile Remove="StandInDriver/**" />
+    <None Remove="StandInDriver/**" />
+    <ProjectReference Include="StandInDriver/FiftyOne.SeleniumTests.StandInDriver.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.5.1" />
     <PackageReference Include="MSTest.TestAdapter" Version="4.2.3" />
     <PackageReference Include="MSTest.TestFramework" Version="4.2.3" />
