@@ -108,19 +108,42 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
 
         /// <summary>
         /// Seconds within which a failed attempt must have answered for
-        /// another to be made. A start that hangs answers only at
-        /// <see cref="SessionTimeoutSeconds"/> and is never made again, so
-        /// the attempts add at most (<see cref="SessionStartAttempts"/> - 1)
-        /// x (this + <see cref="SessionRetryDelaySeconds"/>) seconds, 64 in
-        /// all, to the longest one start can take.
+        /// another to be made, other than the one that
+        /// <see cref="SessionHangRetryWithinSeconds"/> allows. A start that answers
+        /// only at <see cref="SessionTimeoutSeconds"/> is never made again.
         /// </summary>
         public const int SessionRetryWithinSeconds = 30;
+
+        /// <summary>
+        /// Seconds within which the driver must have said it did not create a
+        /// Chrome or Edge session for the start to be made once more after
+        /// <see cref="SessionRetryWithinSeconds"/>. Chrome's driver says so
+        /// when a Chrome that hung has not answered it for
+        /// <see cref="DriverGivesUpSeconds"/>, and the driver's own start can
+        /// take <see cref="DriverStartTimeoutSeconds"/> before that. It is
+        /// allowed for once in a start, so the attempts add at most this, plus
+        /// (<see cref="SessionStartAttempts"/> - 2) x
+        /// <see cref="SessionRetryWithinSeconds"/>, plus
+        /// (<see cref="SessionStartAttempts"/> - 1) x
+        /// <see cref="SessionRetryDelaySeconds"/>, 154 seconds in all, to the
+        /// longest one start can take.
+        /// </summary>
+        public const int SessionHangRetryWithinSeconds =
+            DriverGivesUpSeconds + DriverStartTimeoutSeconds;
+
+        /// <summary>
+        /// Seconds Chrome's driver waits for Chrome as it starts.
+        /// </summary>
+        public const int DriverGivesUpSeconds = 60;
 
         private static readonly TimeSpan _sessionRetryDelay =
             TimeSpan.FromSeconds(SessionRetryDelaySeconds);
 
         private static readonly TimeSpan _sessionRetryWithin =
             TimeSpan.FromSeconds(SessionRetryWithinSeconds);
+
+        private static readonly TimeSpan _sessionHangRetryWithin =
+            TimeSpan.FromSeconds(SessionHangRetryWithinSeconds);
 
         private static readonly Stopwatch _clock = Stopwatch.StartNew();
 
@@ -248,7 +271,6 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
                 return remote;
             }
             SetBinaryLocation(options, ChromeBinaryVariable, _chromeBinaryNames);
-            GiveDevToolsPort("Chrome", options);
             var driverPath = FindDriver(ChromeDriverVariable, ChromeDriverNames);
             StartOnce("Chrome", timeout => Visit(
                 NewChrome(driverPath, options, timeout)));
@@ -283,7 +305,6 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             {
                 throw new ArgumentNullException(nameof(options));
             }
-            GiveDevToolsPort("Chrome", options);
             return Retried(
                 "Chrome", () => NewChrome(driverPath, options, timeout));
         }
@@ -295,6 +316,7 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
         private static WebDriver NewChrome(
             string driverPath, ChromeOptions options, TimeSpan timeout)
         {
+            GiveDevToolsPort("Chrome", options);
             // The driver is started first, so the DevTools port is
             // checked just before the browser starts.
             var service = Started("Chrome", ChromeService(driverPath));
@@ -309,6 +331,7 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
         private static WebDriver NewEdge(
             string driverPath, EdgeOptions options, TimeSpan timeout)
         {
+            GiveDevToolsPort("Edge", options);
             // The driver is started first, so the DevTools port is
             // checked just before the browser starts.
             var service = Started("Edge", EdgeService(driverPath));
@@ -557,7 +580,6 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
                     + "Edge, or run the Edge tests on another architecture.");
             }
             SetBinaryLocation(options, EdgeBinaryVariable, _edgeBinaryNames);
-            GiveDevToolsPort("Edge", options);
             if (driverPath != null)
             {
                 return Retried("Edge", () => NewEdge(
@@ -590,6 +612,10 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
         /// <see cref="SessionRetryWithinSeconds"/>, runs it again up to
         /// <see cref="SessionStartAttempts"/> times, waiting
         /// <see cref="SessionRetryDelaySeconds"/> seconds between attempts.
+        /// A Chrome or Edge session the driver says it did not create is also
+        /// tried again once when that took up to
+        /// <see cref="SessionHangRetryWithinSeconds"/>, as it does when the
+        /// browser hung.
         /// What stops the last attempt travels on as it is, so a test
         /// reports the error it would report without this, and each earlier
         /// failure is written to the test's output.
@@ -635,18 +661,22 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             {
                 throw new ArgumentNullException(nameof(wait));
             }
+            var hung = false;
             for (var attempt = 1; ; attempt++)
             {
                 var started = clock();
+                // Read once, so the limits and what follows agree.
+                TimeSpan took;
                 try
                 {
                     return create();
                 }
                 catch (Exception e) when (
                     attempt < SessionStartAttempts
-                    && IsAStartFailure(e)
-                    && clock() - started < _sessionRetryWithin)
+                    && IsTriedAgain(
+                        browser, Cause(e), took = clock() - started, hung))
                 {
+                    hung |= took >= _sessionRetryWithin;
                     Console.WriteLine(
                         $"{browser} did not start on attempt {attempt} of "
                         + $"{SessionStartAttempts}, so it is asked again in "
@@ -675,6 +705,43 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             && (e is WebDriverArgumentException
                 || e is NoSuchDriverException
                 || e is DriverServiceNotFoundException) == false;
+
+        /// <summary>
+        /// What the driver said, where the browser did not start and still
+        /// holds the DevTools port it was given, as the next start gets another
+        /// port. Any other failure as it is, a port the caller set included, as
+        /// that one would still be held.
+        /// </summary>
+        /// <param name="e">What stopped the attempt.</param>
+        /// <returns>What decides whether another attempt is made.</returns>
+        private static Exception Cause(Exception e) =>
+            e is DevToolsPortClashException clash
+                && clash.NextStartHasAnotherPort
+                    ? clash.InnerException
+                    : e;
+
+        /// <summary>
+        /// True when a failed attempt is made again: one that failed within
+        /// <see cref="SessionRetryWithinSeconds"/>, or, once in a start, one
+        /// that Chrome's or Edge's driver gave up on within
+        /// <see cref="SessionHangRetryWithinSeconds"/>. The driver then says
+        /// "session not created", for whatever reason. A driver that did not
+        /// answer, or a request that ran out of time, says something else.
+        /// </summary>
+        /// <param name="browser">Name of the browser.</param>
+        /// <param name="cause">What stopped the attempt.</param>
+        /// <param name="took">How long the attempt took.</param>
+        /// <param name="hung">True once an attempt was made again after
+        /// <see cref="SessionRetryWithinSeconds"/>.</param>
+        /// <returns>True when another attempt is made.</returns>
+        private static bool IsTriedAgain(
+            string browser, Exception cause, TimeSpan took, bool hung) =>
+            (IsAStartFailure(cause) && took < _sessionRetryWithin)
+            || (hung == false
+                && (browser == "Chrome" || browser == "Edge")
+                && cause.Message.StartsWith(
+                    "session not created", StringComparison.Ordinal)
+                && took < _sessionHangRetryWithin);
 
         /// <summary>
         /// Runs <paramref name="start"/> the first time a browser is asked

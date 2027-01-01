@@ -5,6 +5,7 @@ using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using FiftyOne.Pipeline.Cloud.SeleniumTests.Examples;
 using FiftyOne.Pipeline.Cloud.Tests.Common.Helpers;
 using OpenQA.Selenium;
@@ -38,27 +39,37 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
         private static int _portsWritten;
 
         /// <summary>
-        /// Gives the options a DevTools port from
-        /// <see cref="TestHelpers.GetPortFor"/> when they carry none. Left
-        /// to itself, ChromeDriver passes port 0 and the browser takes the
-        /// port the operating system offers on 127.0.0.1, which can be a
-        /// port a server of the suite holds on ::1. A port from
-        /// <see cref="TestHelpers.GetPortFor"/> is free on IPv4 and IPv6 when
-        /// chosen and is given to no server in the run. Options used for one
-        /// session after another keep the port, as each session ends before
-        /// the next starts. A port the caller set is kept, and
-        /// <see cref="StartChromium"/> checks it.
+        /// The last port each set of options was given here, rather than by
+        /// the caller.
+        /// </summary>
+        private static readonly ConditionalWeakTable<ChromiumOptions, StrongBox<int>>
+            _givenPorts = new ConditionalWeakTable<ChromiumOptions, StrongBox<int>>();
+
+        /// <summary>
+        /// Gives the options a new DevTools port from <see
+        /// cref="TestHelpers.GetPortFor"/> for each start, unless the caller
+        /// set one. Left to itself, ChromeDriver passes port 0 and the browser
+        /// takes the port the operating system offers on 127.0.0.1, which can
+        /// be a port a server of the suite holds on ::1. A port from <see
+        /// cref="TestHelpers.GetPortFor"/> is free on IPv4 and IPv6 when
+        /// chosen and is given to no server in the run. An earlier port stays
+        /// in the options, where the last one wins, and isn't used again, so a
+        /// browser that hung or is still ending can't hold the next one's
+        /// port. A port the caller set is kept, and <see
+        /// cref="StartChromium"/> checks it.
         /// </summary>
         /// <param name="browser">Name of the browser.</param>
         /// <param name="options">Options for the browser.</param>
         internal static void GiveDevToolsPort(
             string browser, ChromiumOptions options)
         {
-            if (RequestedDevToolsPort(options).HasValue == false)
+            var requested = RequestedDevToolsPort(options);
+            var given = _givenPorts.GetOrCreateValue(options);
+            if (requested.HasValue == false || requested.Value == given.Value)
             {
+                given.Value = TestHelpers.GetPortFor(DevToolsUse(browser));
                 options.AddArgument(DevToolsPortArgument
-                    + TestHelpers.GetPortFor(DevToolsUse(browser))
-                        .ToString(CultureInfo.InvariantCulture));
+                    + given.Value.ToString(CultureInfo.InvariantCulture));
             }
         }
 
@@ -193,7 +204,9 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
                     },
                     DevToolsPort,
                     driver => driver.Quit(),
-                    DevToolsPortHolders);
+                    DevToolsPortHolders,
+                    RequestedDevToolsPort(options)
+                        == _givenPorts.GetOrCreateValue(options).Value);
             }
             catch (Exception) when (created == false)
             {
@@ -221,6 +234,10 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
         /// The loopback addresses something holds a port on, as the browser
         /// would find them when it listens.
         /// </param>
+        /// <param name="nextStartHasAnotherPort">
+        /// True when <see cref="GiveDevToolsPort"/> gave the port, and false
+        /// when the caller set it.
+        /// </param>
         /// <returns>The session.</returns>
         internal static T StartChromium<T>(
             string browser,
@@ -229,7 +246,8 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             Func<T> create,
             Func<T, int?> devToolsPortOf,
             Action<T> quit,
-            Func<int, IReadOnlyList<string>> holders)
+            Func<int, IReadOnlyList<string>> holders,
+            bool nextStartHasAnotherPort = false)
         {
             var servers = ServersSinceLastSession();
             if (requested.HasValue)
@@ -270,7 +288,8 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
                         + "end, holds it. Driver port "
                         + $"{driverPort}. {servers} The driver said: "
                         + FirstLine(e.Message),
-                        e);
+                        e,
+                        nextStartHasAnotherPort);
                 }
                 throw;
             }
@@ -488,8 +507,9 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
 
     /// <summary>
     /// A browser's DevTools port is the port of something else the suite
-    /// runs. Starting the session again would not help, so it is not tried
-    /// again.
+    /// runs, or is still held after a start failed on it. Only the second is
+    /// tried again, as what the driver said would be without the clash, and
+    /// not when the caller set the port.
     /// </summary>
     public class DevToolsPortClashException : Exception
     {
@@ -503,9 +523,19 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
         /// <summary>Creates the exception.</summary>
         /// <param name="message">Names the port.</param>
         /// <param name="inner">What the driver said.</param>
-        public DevToolsPortClashException(string message, Exception inner)
+        /// <param name="nextStartHasAnotherPort">
+        /// True when another start would not use the port.
+        /// </param>
+        public DevToolsPortClashException(
+            string message, Exception inner, bool nextStartHasAnotherPort)
             : base(message, inner)
         {
+            NextStartHasAnotherPort = nextStartHasAnotherPort;
         }
+
+        /// <summary>
+        /// True when a start failed on the port and another would not use it.
+        /// </summary>
+        public bool NextStartHasAnotherPort { get; }
     }
 }

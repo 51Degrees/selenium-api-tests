@@ -1,15 +1,18 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using OpenQA.Selenium;
+using OpenQA.Selenium.Chrome;
 
 namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Tests;
 
 /// <summary>
 /// Checks that a browser session which fails to start quickly is started
-/// again, and that one which hangs is not. Nothing here starts a browser or
-/// waits, so these run anywhere and at once.
+/// again, and that one which hangs is made once more only when the driver says
+/// so itself. Nothing here starts a browser or waits for a hang. Two tests
+/// start the stand-in driver built next to them, on a port of this machine.
 /// </summary>
 [TestClass]
 public class SessionRetryTests
@@ -32,6 +35,21 @@ public class SessionRetryTests
         + "http://localhost:9515/session timed out after 300 seconds.";
 
     /// <summary>
+    /// The message Chrome's driver gives when it gives up on a Chrome that
+    /// hung as it started, as in run 53068102863 of 51degrees-java.
+    /// </summary>
+    private const string UnreachableMessage =
+        "session not created\nfrom chrome not reachable (SessionNotCreated)";
+
+    /// <summary>
+    /// The message Selenium gives when a driver service ends before it
+    /// answers.
+    /// </summary>
+    private const string ServiceMessage =
+        "Driver service process exited unexpectedly before initialization "
+        + "completed";
+
+    /// <summary>
     /// Seconds the renderer failure takes to answer, as measured on the
     /// Windows runners.
     /// </summary>
@@ -39,11 +57,11 @@ public class SessionRetryTests
 
     /// <summary>
     /// The most seconds the attempts add to the longest one start can take,
-    /// as the comment on BrowserDrivers.SessionRetryWithinSeconds and the
+    /// as the comment on BrowserDrivers.SessionHangRetryWithinSeconds and the
     /// README state it, so a change to the limits that changes this fails a
     /// test until both are corrected.
     /// </summary>
-    private const int StatedMostSecondsTheAttemptsAdd = 64;
+    private const int StatedMostSecondsTheAttemptsAdd = 154;
 
     /// <summary>
     /// The message Selenium gives when Selenium Manager could not fetch a
@@ -60,6 +78,12 @@ public class SessionRetryTests
 
     private static readonly TimeSpan _retryWithin =
         TimeSpan.FromSeconds(BrowserDrivers.SessionRetryWithinSeconds);
+
+    private static readonly TimeSpan _hangRetryWithin =
+        TimeSpan.FromSeconds(BrowserDrivers.SessionHangRetryWithinSeconds);
+
+    private static readonly TimeSpan _driverGivesUp =
+        TimeSpan.FromSeconds(BrowserDrivers.DriverGivesUpSeconds);
 
     /// <summary>
     /// A clock that moves only when an attempt or a wait moves it, and
@@ -204,21 +228,275 @@ public class SessionRetryTests
     }
 
     /// <summary>
+    /// A browser that hung as it started is started once more when the driver
+    /// gives up on it. The stand-in driver answers as Chrome's driver does, so
+    /// what Selenium makes of that answer is tested too, and the clock passes
+    /// the time Chrome's driver waits.
+    /// </summary>
+    [TestMethod]
+    public void Retried_StartsAgainWhenTheDriverGivesUpOnAHungBrowser()
+    {
+        var clock = new FakeClock();
+        var attempts = 0;
+        var session = clock.Retried(() =>
+        {
+            attempts++;
+            if (attempts == 1)
+            {
+                clock.Pass(_driverGivesUp);
+                DriverStartTests.OnUnreachableChrome(driver =>
+                {
+                    using var service =
+                        ChromeDriverService.CreateDefaultService(driver);
+                    new ChromeDriver(service, new ChromeOptions()).Quit();
+                });
+            }
+            return "a session";
+        });
+        Assert.AreEqual("a session", session);
+        Assert.AreEqual(2, attempts);
+    }
+
+    /// <summary>
+    /// A browser that hung and still listens on its DevTools port does not stop
+    /// the next start, which gets another port.
+    /// </summary>
+    [TestMethod]
+    public void Retried_StartsAgainWhenAHungBrowserKeepsItsPort()
+    {
+        var clock = new FakeClock();
+        var options = new ChromeOptions();
+        var attempts = 0;
+        int? held = null;
+        var session = clock.Retried(() =>
+        {
+            attempts++;
+            BrowserDrivers.GiveDevToolsPort("Chrome", options);
+            var port = BrowserDrivers.RequestedDevToolsPort(options);
+            return BrowserDrivers.StartChromium(
+                "Chrome",
+                port,
+                1,
+                () =>
+                {
+                    if (attempts == 1)
+                    {
+                        held = port;
+                        clock.Pass(_driverGivesUp);
+                        throw new InvalidOperationException(UnreachableMessage);
+                    }
+                    return "a session";
+                },
+                _ => null,
+                _ => { },
+                p => p == held ? new[] { "127.0.0.1" } : Array.Empty<string>(),
+                nextStartHasAnotherPort: true);
+        });
+        Assert.AreEqual("a session", session);
+        Assert.AreEqual(2, attempts);
+    }
+
+    /// <summary>
+    /// A browser that did not start and still holds its DevTools port stops
+    /// the next start when the caller set the port, as that start would use it
+    /// too, and the failure says what the driver said. With a port given to
+    /// it, a quick failure has as many attempts as any other.
+    /// </summary>
+    /// <param name="anotherPort">True when the next start has another.</param>
+    /// <param name="expected">The attempts made.</param>
+    [TestMethod]
+    [DataRow(false, 1)]
+    [DataRow(true, BrowserDrivers.SessionStartAttempts)]
+    public void Retried_StartsAgainWithItsPortHeldOnlyOnAnotherPort(
+        bool anotherPort, int expected)
+    {
+        var clock = new FakeClock();
+        var attempts = 0;
+        var failure = Assert.ThrowsExactly<DevToolsPortClashException>(
+            () => clock.Retried(() =>
+            {
+                attempts++;
+                var asked = false;
+                return BrowserDrivers.StartChromium<string>(
+                    "Chrome",
+                    1,
+                    2,
+                    () =>
+                    {
+                        asked = true;
+                        clock.Pass(_rendererFailure);
+                        throw new InvalidOperationException(UnreachableMessage);
+                    },
+                    _ => null,
+                    _ => { },
+                    _ => asked ? new[] { "127.0.0.1" } : Array.Empty<string>(),
+                    anotherPort);
+            }));
+        Assert.AreEqual(expected, attempts);
+        StringAssert.Contains(
+            failure.Message, "The driver said: session not created");
+    }
+
+    /// <summary>
+    /// A failure just inside the quick limit is a quick one, however long the
+    /// clock takes to read, so a hang after it is still made again.
+    /// </summary>
+    [TestMethod]
+    public void Retried_StartsAgainAfterAHangThatFollowsAQuickFailure()
+    {
+        var clock = new FakeClock();
+        var attempts = 0;
+        Assert.ThrowsExactly<InvalidOperationException>(
+            () => BrowserDrivers.Retried<string>(
+                "Chrome",
+                () =>
+                {
+                    attempts++;
+                    // Each reading of the clock below takes a tick.
+                    clock.Pass(attempts == 1
+                        ? _retryWithin - TimeSpan.FromTicks(2)
+                        : _driverGivesUp);
+                    throw new InvalidOperationException(UnreachableMessage);
+                },
+                () =>
+                {
+                    clock.Pass(TimeSpan.FromTicks(1));
+                    return clock.Now;
+                },
+                clock.Wait));
+        Assert.AreEqual(3, attempts);
+    }
+
+    /// <summary>
+    /// Only Chrome and Edge are started again after a hang.
+    /// </summary>
+    /// <param name="browser">Name of the browser.</param>
+    /// <param name="expected">The attempts made.</param>
+    [TestMethod]
+    [DataRow("Chrome", 2)]
+    [DataRow("Edge", 2)]
+    [DataRow("Firefox", 1)]
+    public void Retried_StartsAgainAfterAHangOnlyForChromeAndEdge(
+        string browser, int expected)
+    {
+        var clock = new FakeClock();
+        var attempts = 0;
+        Assert.ThrowsExactly<InvalidOperationException>(
+            () => BrowserDrivers.Retried<string>(
+                browser,
+                () =>
+                {
+                    attempts++;
+                    clock.Pass(_driverGivesUp);
+                    throw new InvalidOperationException(UnreachableMessage);
+                },
+                () => clock.Now,
+                clock.Wait));
+        Assert.AreEqual(expected, attempts);
+    }
+
+    /// <summary>
+    /// Each attempt <see cref="BrowserDrivers.CreateLocalChrome"/> makes has a
+    /// DevTools port of its own.
+    /// </summary>
+    [TestMethod]
+    public void CreateLocalChrome_GivesEachAttemptItsOwnPort()
+    {
+        var options = new ChromeOptions();
+        DriverStartTests.OnUnreachableChrome(driver =>
+            Assert.ThrowsExactly<InvalidOperationException>(
+                () => BrowserDrivers.CreateLocalChrome(
+                    driver, options, _sessionTimeout)));
+        var ports = options.Arguments.Where(a => a.StartsWith(
+            BrowserDrivers.DevToolsPortArgument, StringComparison.Ordinal));
+        Assert.AreEqual(
+            BrowserDrivers.SessionStartAttempts, ports.Distinct().Count());
+    }
+
+    /// <summary>
+    /// A session the driver took the whole of
+    /// <see cref="BrowserDrivers.SessionHangRetryWithinSeconds"/> to give up on
+    /// is not tried again, and one just inside it is.
+    /// </summary>
+    [TestMethod]
+    public void Retried_StartsAgainOnlyWithinTheLimitForAHang()
+    {
+        foreach (var (took, expected) in new[]
+        {
+            (_hangRetryWithin, 1),
+            (_hangRetryWithin - TimeSpan.FromTicks(1), 2),
+        })
+        {
+            var clock = new FakeClock();
+            var attempts = 0;
+            Assert.ThrowsExactly<InvalidOperationException>(
+                () => clock.Retried<string>(() =>
+                {
+                    attempts++;
+                    clock.Pass(took);
+                    throw new InvalidOperationException(UnreachableMessage);
+                }));
+            Assert.AreEqual(expected, attempts);
+        }
+    }
+
+    /// <summary>
+    /// A browser that hangs again is not started a third time.
+    /// </summary>
+    [TestMethod]
+    public void Retried_StartsAgainAfterOneHangOnly()
+    {
+        var clock = new FakeClock();
+        var attempts = 0;
+        Assert.ThrowsExactly<InvalidOperationException>(
+            () => clock.Retried<string>(() =>
+            {
+                attempts++;
+                clock.Pass(_driverGivesUp);
+                throw new InvalidOperationException(UnreachableMessage);
+            }));
+        Assert.AreEqual(2, attempts);
+    }
+
+    /// <summary>
+    /// A driver that did not answer within its own start limit, which is as
+    /// long as a hang, is not started again.
+    /// </summary>
+    [TestMethod]
+    public void Retried_DoesNotStartAgainWhenTheDriverDidNotAnswer()
+    {
+        var clock = new FakeClock();
+        var attempts = 0;
+        Assert.ThrowsExactly<WebDriverException>(
+            () => clock.Retried<string>(() =>
+            {
+                attempts++;
+                clock.Pass(TimeSpan.FromSeconds(
+                    BrowserDrivers.DriverStartTimeoutSeconds));
+                throw new WebDriverException(
+                    "Chrome's driver did not answer within its start limit "
+                    + "of 60 s.");
+            }));
+        Assert.AreEqual(1, attempts);
+    }
+
+    /// <summary>
     /// An attempt that took the whole of
     /// <see cref="BrowserDrivers.SessionRetryWithinSeconds"/> to fail is not
-    /// made again, and one that failed just inside it is.
+    /// made again, unless the driver gave up on the browser, and one that
+    /// failed just inside it is.
     /// </summary>
     [TestMethod]
     public void Retried_StartsAgainOnlyWhenTheFailureWasQuick()
     {
         var slow = new FakeClock();
         var slowAttempts = 0;
-        Assert.ThrowsExactly<InvalidOperationException>(
+        Assert.ThrowsExactly<WebDriverException>(
             () => slow.Retried<string>(() =>
             {
                 slowAttempts++;
                 slow.Pass(_retryWithin);
-                throw new InvalidOperationException(RendererMessage);
+                throw new WebDriverException(ServiceMessage);
             }));
         Assert.AreEqual(1, slowAttempts);
 
@@ -230,7 +508,7 @@ public class SessionRetryTests
             if (quickAttempts == 1)
             {
                 quick.Pass(_retryWithin - TimeSpan.FromTicks(1));
-                throw new InvalidOperationException(RendererMessage);
+                throw new WebDriverException(ServiceMessage);
             }
             return "a session";
         });
@@ -262,10 +540,11 @@ public class SessionRetryTests
     }
 
     /// <summary>
-    /// In the worst case, where every attempt but the last fails just inside
-    /// the quick limit and the last hangs until the session's time limit,
-    /// the attempts add <see cref="StatedMostSecondsTheAttemptsAdd"/> to the
-    /// longest one start can take, and no more.
+    /// In the worst case, where the driver gives up on the first attempt just
+    /// inside the limit for a hang, the next fails just inside the quick limit
+    /// and the last hangs until the session's time limit, the attempts add
+    /// <see cref="StatedMostSecondsTheAttemptsAdd"/> to the longest one start
+    /// can take, and no more.
     /// </summary>
     [TestMethod]
     public void Retried_AddsAtMostTheStatedSecondsToTheLongestStart()
@@ -278,7 +557,8 @@ public class SessionRetryTests
                 attempts++;
                 if (attempts < BrowserDrivers.SessionStartAttempts)
                 {
-                    clock.Pass(_retryWithin - TimeSpan.FromTicks(1));
+                    clock.Pass((attempts == 1 ? _hangRetryWithin : _retryWithin)
+                        - TimeSpan.FromTicks(1));
                     throw new InvalidOperationException(RendererMessage);
                 }
                 clock.Pass(_sessionTimeout);
@@ -291,7 +571,7 @@ public class SessionRetryTests
             added <= stated && stated - added < TimeSpan.FromSeconds(1),
             $"The attempts added {added.TotalSeconds} s in the worst case, "
             + $"where {StatedMostSecondsTheAttemptsAdd} s is stated. Correct "
-            + "the comment on SessionRetryWithinSeconds and the README.");
+            + "the comment on SessionHangRetryWithinSeconds and the README.");
     }
 
     /// <summary>
