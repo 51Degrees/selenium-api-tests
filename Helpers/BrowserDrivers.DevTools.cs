@@ -40,23 +40,32 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
 
         /// <summary>
         /// The last port each set of options was given here, rather than by
-        /// the caller.
+        /// the caller, and whether a start failed on it.
         /// </summary>
-        private static readonly ConditionalWeakTable<ChromiumOptions, StrongBox<int>>
-            _givenPorts = new ConditionalWeakTable<ChromiumOptions, StrongBox<int>>();
+        private static readonly ConditionalWeakTable<ChromiumOptions, GivenPort>
+            _givenPorts = new ConditionalWeakTable<ChromiumOptions, GivenPort>();
+
+        private sealed class GivenPort
+        {
+            public int Port { get; set; }
+
+            public bool StartFailed { get; set; }
+        }
 
         /// <summary>
-        /// Gives the options a new DevTools port from <see
-        /// cref="TestHelpers.GetPortFor"/> for each start, unless the caller
-        /// set one. Left to itself, ChromeDriver passes port 0 and the browser
-        /// takes the port the operating system offers on 127.0.0.1, which can
-        /// be a port a server of the suite holds on ::1. A port from <see
-        /// cref="TestHelpers.GetPortFor"/> is free on IPv4 and IPv6 when
-        /// chosen and is given to no server in the run. An earlier port stays
-        /// in the options, where the last one wins, and isn't used again, so a
-        /// browser that hung or is still ending can't hold the next one's
-        /// port. A port the caller set is kept, and <see
-        /// cref="StartChromium"/> checks it.
+        /// Gives the options a DevTools port from
+        /// <see cref="TestHelpers.GetPortFor"/> when they carry none, and
+        /// another after a start failed on the one given. Left to itself,
+        /// ChromeDriver passes port 0 and the browser takes the port the
+        /// operating system offers on 127.0.0.1, which can be a port a server
+        /// of the suite holds on ::1. A port from
+        /// <see cref="TestHelpers.GetPortFor"/> is free on IPv4 and IPv6 when
+        /// chosen and is given to no server in the run. Options used for one
+        /// session after another keep the port, as each session ends before
+        /// the next starts. A browser that did not start can still hold its
+        /// port, so the next start gets another. The earlier port stays in the
+        /// options, where the last one wins. A port the caller set is kept,
+        /// and <see cref="StartChromium"/> checks it.
         /// </summary>
         /// <param name="browser">Name of the browser.</param>
         /// <param name="options">Options for the browser.</param>
@@ -65,11 +74,13 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
         {
             var requested = RequestedDevToolsPort(options);
             var given = _givenPorts.GetOrCreateValue(options);
-            if (requested.HasValue == false || requested.Value == given.Value)
+            if (requested.HasValue == false
+                || (requested.Value == given.Port && given.StartFailed))
             {
-                given.Value = TestHelpers.GetPortFor(DevToolsUse(browser));
+                given.Port = TestHelpers.GetPortFor(DevToolsUse(browser));
+                given.StartFailed = false;
                 options.AddArgument(DevToolsPortArgument
-                    + given.Value.ToString(CultureInfo.InvariantCulture));
+                    + given.Port.ToString(CultureInfo.InvariantCulture));
             }
         }
 
@@ -191,6 +202,7 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
             Func<WebDriver> create)
         {
             var created = false;
+            var given = _givenPorts.GetOrCreateValue(options);
             try
             {
                 return StartChromium(
@@ -206,13 +218,18 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers
                     driver => driver.Quit(),
                     DevToolsPortHolders,
                     RequestedDevToolsPort(options)
-                        == _givenPorts.GetOrCreateValue(options).Value);
+                        == given.Port);
             }
-            catch (Exception) when (created == false)
+            catch (Exception)
             {
-                // The port check stopped the start before the session was
-                // asked for, so nothing else ends the driver started for it.
-                service.Dispose();
+                given.StartFailed = created;
+                if (created == false)
+                {
+                    // The port check stopped the start before the session was
+                    // asked for, so nothing else ends the driver started for
+                    // it.
+                    service.Dispose();
+                }
                 throw;
             }
         }

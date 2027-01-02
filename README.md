@@ -56,14 +56,15 @@ Select a subset with `--filter TestCategory=Contract`,
   re-run has cleared that failure. Chrome's driver gives up on a Chrome that
   hung after 60 seconds. So when Chrome's or Edge's driver says within 120
   seconds that it did not create the session, for whatever reason, the start is
-  made again too, once. Each start of Chrome and Edge gets a new DevTools port,
-  as a browser that hung can still hold the last one, unless the test set the
-  port itself. Then a start that failed is not made again while that port is
-  held. A start that answers only at the 300 second limit is not made again. So
-  the attempts add at most 154 seconds to the longest one start can take. A
-  driver that does not match its browser, or one Selenium Manager could not
-  fetch, is tried again too, at a cost of a few seconds. Options the driver
-  rejects and a driver path that does not exist are reported at once.
+  made again too, once. After a start that failed, Chrome or Edge gets a new
+  DevTools port, as a browser that hung can still hold the last one, unless the
+  test set the port itself. Then a start that failed is not made again while
+  that port is held. Options used again after a good session keep their port. A
+  start that answers only at the 300 second limit is not made again. So the
+  attempts add at most 154 seconds to the longest one start can take. A driver
+  that does not match its browser, or one Selenium Manager could not fetch, is
+  tried again too, at a cost of a few seconds. Options the driver rejects and a
+  driver path that does not exist are reported at once.
   `BrowserDrivers.Prepare` runs every browser headless and accepting insecure
   certificates, and gives every Chrome and Edge `--no-sandbox` and
   `--disable-dev-shm-usage`, so a test sets none of these itself. The Chrome,

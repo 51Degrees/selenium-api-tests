@@ -41,20 +41,62 @@ public class DevToolsPortClashTests
     }
 
     /// <summary>
-    /// Options used for one start after another get a new port for each, as a
-    /// browser that hung can still hold the last one.
+    /// Options used for one start after another keep their port, as a session
+    /// that started ends before the next starts.
     /// </summary>
     [TestMethod]
-    public void GiveDevToolsPort_GivesANewPortForEachStart()
+    public void GiveDevToolsPort_KeepsThePortWhenNoStartFailed()
     {
         var options = new ChromeOptions();
         BrowserDrivers.GiveDevToolsPort("Chrome", options);
         var first = BrowserDrivers.RequestedDevToolsPort(options);
         BrowserDrivers.GiveDevToolsPort("Chrome", options);
-        var second = BrowserDrivers.RequestedDevToolsPort(options);
         Assert.IsNotNull(first);
-        Assert.IsNotNull(second);
+        Assert.AreEqual(first, BrowserDrivers.RequestedDevToolsPort(options));
+    }
+
+    /// <summary>
+    /// After a start that failed, options get another port, once, as a browser
+    /// that hung can still hold the last one.
+    /// </summary>
+    [TestMethod]
+    public void GiveDevToolsPort_GivesAnotherPortOnceAfterAFailedStart()
+    {
+        var options = new ChromeOptions();
+        BrowserDrivers.GiveDevToolsPort("Chrome", options);
+        var first = BrowserDrivers.RequestedDevToolsPort(options);
+        using var service =
+            ChromeDriverService.CreateDefaultService(DriverStartTests.StandInPath());
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            BrowserDrivers.StartChromium("Chrome", options, service, () =>
+                throw new InvalidOperationException("session not created")));
+        BrowserDrivers.GiveDevToolsPort("Chrome", options);
+        var second = BrowserDrivers.RequestedDevToolsPort(options);
+        BrowserDrivers.GiveDevToolsPort("Chrome", options);
         Assert.AreNotEqual(first, second);
+        Assert.AreEqual(second, BrowserDrivers.RequestedDevToolsPort(options));
+    }
+
+    /// <summary>
+    /// A port found held before the browser starts is a clash, and no start
+    /// failed on it, so the options keep it.
+    /// </summary>
+    [TestMethod]
+    public void GiveDevToolsPort_KeepsThePortAfterAClashBeforeTheStart()
+    {
+        var options = new ChromeOptions();
+        BrowserDrivers.GiveDevToolsPort("Chrome", options);
+        var port = BrowserDrivers.RequestedDevToolsPort(options);
+        using var holder = new System.Net.Sockets.TcpListener(
+            System.Net.IPAddress.Loopback, port.Value);
+        holder.Start();
+        using var service =
+            ChromeDriverService.CreateDefaultService(DriverStartTests.StandInPath());
+        Assert.ThrowsExactly<DevToolsPortClashException>(() =>
+            BrowserDrivers.StartChromium("Chrome", options, service, () =>
+                throw new InvalidOperationException("The browser was started.")));
+        BrowserDrivers.GiveDevToolsPort("Chrome", options);
+        Assert.AreEqual(port, BrowserDrivers.RequestedDevToolsPort(options));
     }
 
     /// <summary>A port the caller set is kept for every start.</summary>

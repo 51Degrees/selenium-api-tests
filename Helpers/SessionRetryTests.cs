@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using FiftyOne.Pipeline.Cloud.SeleniumTests.Helpers;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using OpenQA.Selenium;
@@ -266,34 +268,37 @@ public class SessionRetryTests
     {
         var clock = new FakeClock();
         var options = new ChromeOptions();
-        var attempts = 0;
-        int? held = null;
-        var session = clock.Retried(() =>
+        var ports = new List<int>();
+        TcpListener hung = null;
+        try
         {
-            attempts++;
-            BrowserDrivers.GiveDevToolsPort("Chrome", options);
-            var port = BrowserDrivers.RequestedDevToolsPort(options);
-            return BrowserDrivers.StartChromium(
-                "Chrome",
-                port,
-                1,
-                () =>
+            // The second start ends with an error that is never tried again,
+            // which shows it was asked for.
+            Assert.ThrowsExactly<WebDriverArgumentException>(() => clock.Retried(() =>
+            {
+                BrowserDrivers.GiveDevToolsPort("Chrome", options);
+                using var service = ChromeDriverService.CreateDefaultService(
+                    DriverStartTests.StandInPath());
+                return BrowserDrivers.StartChromium("Chrome", options, service, () =>
                 {
-                    if (attempts == 1)
+                    ports.Add(BrowserDrivers.RequestedDevToolsPort(options).Value);
+                    if (ports.Count > 1)
                     {
-                        held = port;
-                        clock.Pass(_driverGivesUp);
-                        throw new InvalidOperationException(UnreachableMessage);
+                        throw new WebDriverArgumentException("the second start");
                     }
-                    return "a session";
-                },
-                _ => null,
-                _ => { },
-                p => p == held ? new[] { "127.0.0.1" } : Array.Empty<string>(),
-                nextStartHasAnotherPort: true);
-        });
-        Assert.AreEqual("a session", session);
-        Assert.AreEqual(2, attempts);
+                    hung = new TcpListener(IPAddress.Loopback, ports[0]);
+                    hung.Start();
+                    clock.Pass(_driverGivesUp);
+                    throw new InvalidOperationException(UnreachableMessage);
+                });
+            }));
+        }
+        finally
+        {
+            hung?.Stop();
+        }
+        Assert.AreEqual(2, ports.Count);
+        Assert.AreNotEqual(ports[0], ports[1]);
     }
 
     /// <summary>
