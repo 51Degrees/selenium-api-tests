@@ -12,8 +12,8 @@ namespace FiftyOne.Pipeline.Cloud.SeleniumTests.Tests;
 
 /// <summary>
 /// Checks how a driver service that does not answer is reported. A stand-in
-/// driver that never listens is used, on every operating system, so no
-/// browser is started.
+/// driver is used, on every operating system, so no browser is started. It
+/// never listens, other than in the "unreachable" mode SessionRetryTests use.
 /// </summary>
 [TestClass]
 public class DriverStartTests
@@ -111,12 +111,35 @@ public class DriverStartTests
     /// <see cref="StandInDriverVariable"/>, with a 2-second limit, and
     /// returns what stopped it.
     /// </summary>
-    /// <param name="mode">"exit" to end at once, or "silent" to wait.</param>
+    /// <param name="mode">
+    /// "exit" to end at once, or "silent" to wait. "unreachable" answers, so it
+    /// is for <see cref="OnUnreachableChrome"/> alone.
+    /// </param>
     private static WebDriverException StartStandIn(string mode) =>
         StartStandIn(mode, ChromeDriverService.CreateDefaultService(StandInPath()));
 
+    /// <summary>
+    /// Runs <paramref name="start"/> with the stand-in driver in its
+    /// "unreachable" mode, in which it answers through Selenium as Chrome's
+    /// driver does when it gives up on a Chrome that hung.
+    /// </summary>
+    /// <param name="start">Starts a session on the driver given.</param>
+    internal static void OnUnreachableChrome(Action<string> start)
+    {
+        var before = Environment.GetEnvironmentVariable(StandInDriverVariable);
+        Environment.SetEnvironmentVariable(StandInDriverVariable, "unreachable");
+        try
+        {
+            start(StandInPath());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(StandInDriverVariable, before);
+        }
+    }
+
     /// <summary>The stand-in driver built next to the tests.</summary>
-    private static string StandInPath()
+    internal static string StandInPath()
     {
         var driver = Path.Combine(
             AppContext.BaseDirectory,
